@@ -1,0 +1,43 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/
+
+# Datasets: licences forbid redistribution
+data/
+
+# Models: downloaded by scripts/get_model.sh
+models/*
+!models/.gitkeep
+
+# Session logs and recordings stay local (may contain personal data)
+eval/logs/*
+!eval/logs/.gitkeep
+eval/recordings/
+eval/reference/
+
+# Video / images of real people (anything legitimately needed goes under docs/ and is checked by hand)
+*.avi
+*.mp4
+*.mov
+*.mkv
+*.webm
+*.jpg
+*.jpeg
+*.png
+*.heic
+*.npz
+*.npy
+!docs/**/*.png
+
+# Secrets
+.env
+*.env
+*.pem
+*.key
+secrets*
