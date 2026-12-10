@@ -41,3 +41,6 @@ eval/reference/
 *.pem
 *.key
 secrets*
+
+# Figures may show real people (eye photos): keep local
+results/figures/

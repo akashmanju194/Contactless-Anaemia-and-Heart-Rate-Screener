@@ -75,7 +75,47 @@ def test_raw_avi_reader():
         print(f"  {len(out)} frames read back exactly (orientation, BGR order, row padding)")
 
 
+def test_ppg_reference_hr():
+    """Beat detection on a synthetic 30 Hz PPG at 72 BPM with jittered sample times."""
+    from eval.datasets.ppg_hr import hr_in_window, ppg_peak_times
+    rng = np.random.default_rng(1)
+    t = np.arange(0, 60, 1 / 30) + rng.normal(0, 0.002, 1800)
+    ppg = np.sin(2 * np.pi * 1.2 * t) + 0.4 * np.sin(4 * np.pi * 1.2 * t + 1) + rng.normal(0, 0.1, len(t))
+    peaks = ppg_peak_times(t, ppg)
+    hr = hr_in_window(peaks, 20, 30)
+    assert abs(hr - 72) < 1, hr
+    assert np.isnan(hr_in_window(peaks, 20, 21))          # too few beats -> no reference
+    print(f"  PPG reference HR {hr:.2f} (true 72)")
+
+
+def test_ghana_original_filter_and_fingerprint():
+    from eval.datasets.ghana import fingerprint, is_augmented
+    assert not is_augmented("Anemic-034.png") and is_augmented("Anemic-034 (3).png")
+    assert is_augmented("Non-Anemic-12 - Copy.png")
+    rng = np.random.default_rng(0)
+    img = rng.integers(20, 256, (10, 17, 3), dtype=np.uint8)
+    with tempfile.TemporaryDirectory() as tmp:
+        a, b, c = (Path(tmp) / f"{k}.png" for k in "abc")
+        cv2.imwrite(str(a), img)
+        cv2.imwrite(str(b), cv2.copyMakeBorder(np.rot90(img).copy(), 3, 3, 3, 3, cv2.BORDER_CONSTANT))
+        cv2.imwrite(str(c), np.clip(img.astype(int) + 1, 0, 255).astype(np.uint8))
+        assert fingerprint(a) == fingerprint(b)             # rotated + black border = same photo
+        assert fingerprint(a) != fingerprint(c)
+
+
+def test_measurement_combine():
+    from tracks.heart_rate.measurement import combine
+    m = combine([70, 71, 70, 72, 71, 140, 70] * 3, [True] * 21)
+    assert m.bpm == 71 and m.confidence == "high"
+    assert combine([70, 90, 60, 110], [True, True, False, False]).confidence == "none"
+    m = combine([60, 80, 70, 95, 65, 75], [True] * 3 + [False] * 3)
+    assert m.confidence == "low" and m.n_passing == 3
+
+
 if __name__ == "__main__":
     test_ubfc_loader()
     test_raw_avi_reader()
+    test_ppg_reference_hr()
+    test_ghana_original_filter_and_fingerprint()
+    test_measurement_combine()
     print("all passed")

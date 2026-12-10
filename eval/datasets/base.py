@@ -7,13 +7,14 @@ know which dataset it is looking at.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterator
 
 import cv2
 import numpy as np
 
+from .ppg_hr import hr_in_window
 from .raw_avi import is_uncompressed_avi, iter_frames
 
 
@@ -26,6 +27,8 @@ class Recording:
     gt_hr: np.ndarray              # BPM from the reference device, same length as gt_time
     frame_times: np.ndarray | None = None  # seconds per video frame, if the dataset gives them
     skin_tone: str | None = None   # Fitzpatrick type ("I".."VI") or group label, if known
+    peak_times: np.ndarray | None = None   # contact-PPG beat times, when HR is derived from PPG
+    extra: dict = field(default_factory=dict)  # dataset-specific info (condition, age, ...)
 
     def frames(self) -> Iterator[tuple[float, np.ndarray]]:
         """Yield (time in seconds, BGR frame) for every frame of the video.
@@ -62,7 +65,13 @@ class Recording:
         return fps, gen()
 
     def reference_hr(self, t_start: float, t_end: float) -> float:
-        """Mean reference HR over [t_start, t_end]: what an estimate over that window should match."""
+        """Reference HR over [t_start, t_end]: what an estimate over that window should match.
+
+        From contact-PPG beats inside the window when available, otherwise the
+        mean of the device's HR readings in the window.
+        """
+        if self.peak_times is not None:
+            return hr_in_window(self.peak_times, t_start, t_end)
         m = (self.gt_time >= t_start) & (self.gt_time <= t_end) & np.isfinite(self.gt_hr)
         return float(np.mean(self.gt_hr[m])) if m.any() else float("nan")
 

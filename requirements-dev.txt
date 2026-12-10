@@ -1,3 +1,4 @@
 # Development / data-download tools (not needed to run the app)
 -r requirements.txt
 gdown==6.5.2
+huggingface_hub==2.6.0
