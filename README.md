@@ -76,14 +76,37 @@ pick the candidate with the highest SNR ─► show it if SNR >= threshold
 Tips for a good demo: steady, even, front-facing light (a window or desk lamp, no flicker); sit
 ~50 cm from the camera; stay still. Webcam auto-exposure and auto-white-balance shifts can inject artefacts.
 
+## Benchmark datasets
+
+Datasets live in `data/` (gitignored: their licences forbid redistribution).
+
+```bash
+pip install -r requirements-dev.txt                 # adds gdown
+python scripts/download_ubfc.py --list              # UBFC-rPPG DATASET_2 subjects
+python scripts/download_ubfc.py --first 5           # -> data/ubfc/subjectN/{vid.avi, ground_truth.txt}
+python -m eval.run_dataset ubfc                     # score every downloaded subject
+```
+
+Google Drive often refuses downloads with "Too many users have viewed or downloaded this file". If that happens,
+wait a few hours and re-run (finished files are skipped), or download in a browser while signed in to Google
+and use the same folder layout.
+
+`eval.run_dataset` pushes each video through the same `HeartRatePipeline` as the live app. Each estimate
+(covering the last 10 s) is compared with the mean oximeter HR over that same window. Summary tables go to
+`results/`, and per-estimate logs go to `eval/logs/` (local only).
+
 ## Layout
 
 ```
-app/live_hr.py              live demo + CSV logging
-tracks/heart_rate/roi.py    landmarks -> ROIs -> mean RGB
-tracks/heart_rate/pos.py    POS algorithm
-tracks/heart_rate/spectral.py  resample, band-pass, FFT peak, SNR
-tracks/heart_rate/estimator.py sliding 10 s window
-eval/compare.py             app log vs oximeter readings
-tests/test_pipeline.py      synthetic-signal tests
+app/live_hr.py                  live demo + CSV logging
+tracks/heart_rate/pipeline.py   frame -> ROIs -> estimate; shared by live app and dataset runs
+tracks/heart_rate/roi.py        landmarks -> ROIs -> skin-filtered mean RGB
+tracks/heart_rate/pos.py        POS algorithm
+tracks/heart_rate/spectral.py   resample, band-pass, FFT peak, SNR
+tracks/heart_rate/estimator.py  sliding 10 s window, best-SNR region
+eval/datasets/                  dataset loaders (common Recording interface); ubfc.py
+eval/run_dataset.py             score the pipeline on a dataset
+eval/compare.py                 app log vs oximeter readings
+scripts/download_ubfc.py        fetch UBFC-rPPG DATASET_2 from Google Drive
+tests/                          synthetic-signal and loader tests
 ```

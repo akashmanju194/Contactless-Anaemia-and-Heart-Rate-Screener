@@ -22,12 +22,12 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from tracks.heart_rate import HeartRateEstimator, HREstimate
-from tracks.heart_rate.roi import DEFAULT_MODEL_PATH, FaceROITracker
+from tracks.heart_rate import HREstimate
+from tracks.heart_rate.pipeline import HeartRatePipeline
+from tracks.heart_rate.roi import DEFAULT_MODEL_PATH
 
 LOG_DIR = Path(__file__).resolve().parents[1] / "eval" / "logs"
 GREEN, AMBER, RED, WHITE, CYAN = (80, 220, 80), (0, 180, 255), (60, 60, 230), (255, 255, 255), (230, 200, 60)
-FACE_LOST_RESET_SEC = 0.5  # a gap longer than this would corrupt the window, so start over
 REGIONS = ("forehead", "left_cheek", "right_cheek")
 KEY_ENTER = (13, 10)
 KEY_BACKSPACE = (8, 127)
@@ -144,21 +144,20 @@ def main() -> None:
     cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
     cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
 
-    estimator = HeartRateEstimator(window_sec=args.window, snr_threshold_db=args.snr_threshold)
     logger = CsvLogger(new_log_path()) if args.log else None
     if logger:
         print(f"Logging to {logger.path}")
 
     t0 = time.monotonic()
     camera_locked = args.no_camera_lock
-    last_update = 0.0
-    last_face_t = None
     latest: HREstimate | None = None
     fps, frame_times = 0.0, []
     entry = ""                       # oximeter digits being typed
     last_ref: tuple[int, str] | None = None  # (bpm, clock time) of the last saved reading
 
-    with FaceROITracker(args.model, skin_filter=not args.no_skin_filter) as tracker:
+    with HeartRatePipeline(args.model, window_sec=args.window, snr_threshold_db=args.snr_threshold,
+                           skin_filter=not args.no_skin_filter) as pipeline:
+        estimator = pipeline.estimator
         while True:
             ok, frame = cap.read()
             if not ok:
@@ -168,29 +167,17 @@ def main() -> None:
             if not camera_locked and t > 2.0:   # let auto-exposure settle, then lock
                 try_lock_camera(cap)
                 camera_locked = True
-                estimator.reset()               # drop samples taken while it was adjusting
+                pipeline.reset()                # drop samples taken while it was adjusting
             if not args.no_mirror:
                 frame = cv2.flip(frame, 1)      # mirror for a natural "selfie" view
 
             frame_times = [ft for ft in frame_times if t - ft < 1.0] + [t]
             fps = len(frame_times)
 
-            rois = tracker.process(frame, int(t * 1000))
-            if rois is None:
-                if last_face_t is not None and t - last_face_t > FACE_LOST_RESET_SEC:
-                    estimator.reset()
-                    latest = None
-                    last_face_t = None
-            else:
-                last_face_t = t
-                estimator.add_sample(t, {**rois.roi_rgb, "all": rois.mean_rgb})
-
-            # Re-estimate once per second over the last `window` seconds.
-            if t - last_update >= 1.0:
-                last_update = t
-                latest = estimator.estimate()
-                if logger:
-                    logger.write(latest, fps, rois.skin_fraction if rois else None)
+            res = pipeline.process(frame, t)   # same code path as offline video runs
+            rois, latest = res.rois, res.latest
+            if res.updated and logger:
+                logger.write(latest, fps, rois.skin_fraction if rois else None)
 
             # ---------- drawing ----------
             colour = GREEN if (latest and latest.reliable) else AMBER
