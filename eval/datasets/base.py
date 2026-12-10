@@ -14,6 +14,8 @@ from typing import Iterator
 import cv2
 import numpy as np
 
+from .raw_avi import is_uncompressed_avi, iter_frames
+
 
 @dataclass
 class Recording:
@@ -26,25 +28,38 @@ class Recording:
     skin_tone: str | None = None   # Fitzpatrick type ("I".."VI") or group label, if known
 
     def frames(self) -> Iterator[tuple[float, np.ndarray]]:
-        """Yield (time in seconds, BGR frame) for every frame of the video."""
+        """Yield (time in seconds, BGR frame) for every frame of the video.
+
+        Uncompressed AVI (e.g. UBFC) is read with our own reader, because the
+        FFmpeg inside opencv-python crashes on it; everything else uses OpenCV.
+        """
+        if is_uncompressed_avi(self.video_path):
+            fps, source = 30.0, iter_frames(self.video_path)
+        else:
+            fps, source = self._opencv_frames()
+        for i, frame in enumerate(source):
+            if self.frame_times is not None and i < len(self.frame_times):
+                t = float(self.frame_times[i])
+            else:
+                t = i / fps
+            yield t, frame
+
+    def _opencv_frames(self):
         cap = cv2.VideoCapture(str(self.video_path))
         if not cap.isOpened():
             raise IOError(f"Cannot open {self.video_path}")
         fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
-        i = 0
-        try:
-            while True:
-                ok, frame = cap.read()
-                if not ok:
-                    break
-                if self.frame_times is not None and i < len(self.frame_times):
-                    t = float(self.frame_times[i])
-                else:
-                    t = i / fps
-                yield t, frame
-                i += 1
-        finally:
-            cap.release()
+
+        def gen():
+            try:
+                while True:
+                    ok, frame = cap.read()
+                    if not ok:
+                        return
+                    yield frame
+            finally:
+                cap.release()
+        return fps, gen()
 
     def reference_hr(self, t_start: float, t_end: float) -> float:
         """Mean reference HR over [t_start, t_end]: what an estimate over that window should match."""

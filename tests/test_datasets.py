@@ -45,6 +45,37 @@ def test_ubfc_loader():
         print(f"  {len(frames)} frames, reference HR {rec.reference_hr(0, 1):.1f}")
 
 
+def _write_raw_avi(path: Path, frames: list[np.ndarray]) -> None:
+    """Minimal uncompressed AVI: bottom-up BGR DIB frames in a 'movi' list."""
+    import struct
+    h, w, _ = frames[0].shape
+    row = (w * 3 + 3) & ~3
+    strf = struct.pack("<IiiHHIIiiII", 40, w, h, 1, 24, 0, row * h, 0, 0, 0, 0)
+    chunk = lambda cc, data: cc + struct.pack("<I", len(data)) + data + (b"\0" if len(data) & 1 else b"")
+    lst = lambda typ, data: chunk(b"LIST", typ + data)
+    hdrl = lst(b"hdrl", chunk(b"avih", bytes(56)) + lst(b"strl", chunk(b"strh", bytes(56)) + chunk(b"strf", strf)))
+    movi = b""
+    for f in frames:
+        rows = np.zeros((h, row), np.uint8)
+        rows[:, : w * 3] = f[::-1].reshape(h, w * 3)
+        movi += chunk(b"00db", rows.tobytes())
+    path.write_bytes(chunk(b"RIFF", b"AVI " + hdrl + lst(b"movi", movi)))
+
+
+def test_raw_avi_reader():
+    from eval.datasets.raw_avi import is_uncompressed_avi, iter_frames
+    rng = np.random.default_rng(0)
+    frames = [rng.integers(0, 256, (6, 5, 3), dtype=np.uint8) for _ in range(4)]  # odd width: row padding
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "raw.avi"
+        _write_raw_avi(path, frames)
+        assert is_uncompressed_avi(path)
+        out = list(iter_frames(path))
+        assert len(out) == 4 and all(np.array_equal(a, b) for a, b in zip(out, frames))
+        print(f"  {len(out)} frames read back exactly (orientation, BGR order, row padding)")
+
+
 if __name__ == "__main__":
     test_ubfc_loader()
+    test_raw_avi_reader()
     print("all passed")
