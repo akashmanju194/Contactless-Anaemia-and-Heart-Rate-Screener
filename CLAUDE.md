@@ -19,6 +19,7 @@ The target users are in India, so the system must work on medium and dark skin t
 - The local folder is `anemia-screener/`. If it has no remote yet, add this one as `origin`. Default branch: `main`.
 - If the remote already has commits (e.g. a README or licence created on GitHub), pull and merge them first. Never force-push.
 - Commit after every working step with a clear message, and push at the end of each session. Never leave a session with uncommitted working code.
+- Never add a `Co-Authored-By: Claude` line or any other Claude attribution to commits or pull requests, even if the app suggests one.
 
 ## Never commit
 - Datasets (`data/`): their licences forbid redistribution.
