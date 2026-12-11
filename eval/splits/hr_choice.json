@@ -1,0 +1,23 @@
+{
+ "core": {
+  "method": "pos",
+  "window": 10.0,
+  "skin": false
+ },
+ "regions": "live+face",
+ "policy": {
+  "regions": [
+   "forehead",
+   "left_cheek",
+   "right_cheek",
+   "all",
+   "face"
+  ],
+  "snr_db": 3.5,
+  "agreement": true,
+  "smooth": false
+ },
+ "show": "all results",
+ "tune_useful_pct": 67.1,
+ "n_candidates": 384
+}

@@ -1,6 +1,6 @@
 # STATUS — contactless anemia + vitals screener
 
-Updated 2026-12-10. Full tables in `results/`; datasets in `data/README_local.md` (local only). Nothing tuned yet; live defaults unchanged.
+Updated 2026-12-11. Full tables in `results/`; datasets in `data/README_local.md` (local only). Nothing tuned yet; live defaults unchanged.
 
 ## Track 1 — heart rate (M1 baseline, live defaults)
 
@@ -15,7 +15,16 @@ UCLA: ground truth only (no videos in the download), not run.
 
 **Problems.** (1) Fails when the true HR is above ~90: median per-video error 4.2 BPM at HR ≤ 90, 21.7 at 90–105, 46.6 above 105; estimates stay at 65–80. A full-length spectrum shows the pulse is *missing* from the face-colour signal in these videos (5% of power at the true HR = noise, vs 47–57% on a good video), so better peak-picking won't fix it. (2) Two MCD references are broken (1292_before, 1156_after). (3) M1 exit target (≥ 80% within 5 BPM) not met: 70%. Showing only high/medium-confidence results gives 88%, but a result only 52% of the time. (4) Only 1 UBFC subject.
 
-**Next:** split MCD by patient into tune/test halves. On the tune half, try ways to recover the weak pulse (CHROM vs POS, larger or unfiltered face region, 15–20 s windows) and a show-only-confident policy. Report on the test half. Get UBFC via the OneDrive link and the UCLA videos.
+**Tuning (2026-12-11, `results/hr_tuning.md`).** 30 MCD patients split by patient into tune/test halves (balanced by heart rate). 384 settings scored on the tune half; the winner was frozen, then scored once on the test half:
+
+| test half (29 MCD recordings) | useful % | shown % | ≤5 BPM of shown % | meas MAE |
+|---|---|---|---|---|
+| live defaults | 57.3 | 75.8 | 75.6 | 9.6 |
+| tuned: skin filter off + whole-face region + agreement gate | 65.6 | 77.1 | **85.1** | 6.8 |
+
+The M1 exit target (≥ 80% of shown measurements within 5 BPM) is met on the test half. Heart rates ≤ 90: 97.5%. Rates above 105 BPM still fail (0%). **Defaults are not changed yet, pending your approval.**
+
+**Next:** if approved, switch the live defaults. Then make the app say "retry" instead of guessing when the rate looks high and the signal is weak. Test that live with the oximeter, and get UBFC/UCLA for more fast-heart-rate data.
 
 ## Track 2 — hemoglobin (M2 baseline, colour features)
 
