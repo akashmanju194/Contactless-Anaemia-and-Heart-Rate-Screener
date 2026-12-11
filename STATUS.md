@@ -1,6 +1,6 @@
 # STATUS — contactless anemia + vitals screener
 
-Updated 2026-12-11. Full tables in `results/`; datasets in `data/README_local.md` (local only). Nothing tuned yet; live defaults unchanged.
+Updated 2026-12-11. Full tables in `results/`; datasets in `data/README_local.md` (local only). Heart rate tuned offline (results below); live defaults unchanged until approved.
 
 ## Track 1 — heart rate (M1 baseline, live defaults)
 
