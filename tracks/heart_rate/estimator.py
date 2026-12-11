@@ -9,6 +9,7 @@ from typing import Mapping
 import numpy as np
 from scipy.signal import detrend
 
+from .chrom import chrom_bvp
 from .pos import pos_bvp
 from .spectral import HR_BAND_HZ, bandpass, estimate_hr, resample_uniform
 
@@ -39,7 +40,11 @@ class HeartRateEstimator:
     """
 
     def __init__(self, window_sec: float = 10.0, fs: float = 30.0,
-                 snr_threshold_db: float = 3.5, band: tuple[float, float] = HR_BAND_HZ):
+                 snr_threshold_db: float = 3.5, band: tuple[float, float] = HR_BAND_HZ,
+                 method: str = "pos"):
+        if method not in ("pos", "chrom"):
+            raise ValueError(f"unknown rPPG method {method!r}")
+        self.method = method
         self.window_sec = window_sec
         self.fs = fs
         self.snr_threshold_db = snr_threshold_db
@@ -77,7 +82,8 @@ class HeartRateEstimator:
         if valid.mean() < MIN_VALID_FRACTION:
             return None
         _, rgb_u = resample_uniform(t[valid], rgb[valid], self.fs)
-        bvp = bandpass(detrend(pos_bvp(rgb_u, self.fs)), self.fs, self.band)
+        raw = pos_bvp(rgb_u, self.fs) if self.method == "pos" else chrom_bvp(rgb_u, self.fs)
+        bvp = bandpass(detrend(raw), self.fs, self.band)
         return estimate_hr(bvp, self.fs, self.band), bvp
 
     def estimate(self) -> HREstimate | None:

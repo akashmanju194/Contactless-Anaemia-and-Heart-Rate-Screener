@@ -121,6 +121,19 @@ def test_skin_filter_rejects_hair_and_glare():
     assert np.all(np.abs(mean - skin.mean(axis=0)) < 3)
 
 
+def test_chrom_option_finds_rate():
+    """CHROM (optional, not the default) also recovers the rate across the band."""
+    for bpm in (55, 80, 120, 160):
+        t, rgb = synth_trace(bpm, noise=0.0005, seed=bpm + 1)
+        est = HeartRateEstimator(window_sec=10.0, method="chrom")
+        for ti, x in zip(t, rgb):
+            est.add_sample(ti, x)
+        r = est.estimate()
+        print(f"  CHROM true {bpm} -> {r.bpm:.1f} BPM, SNR {r.snr_db:+.1f}")
+        assert abs(r.bpm - bpm) < 3.0, (bpm, r.bpm)
+    assert HeartRateEstimator().method == "pos"            # live default unchanged
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

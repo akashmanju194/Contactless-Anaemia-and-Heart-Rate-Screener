@@ -1,0 +1,44 @@
+{
+ "description": "MCD-rPPG heart-rate tune/test split by patient (eval/splits). Patients sorted by mean reference HR, paired, one of each pair to tune (seed 0). UBFC subject1 is test-only. Recordings in 'excluded_bad_reference' have a synced-PPG reference that disagrees with the raw 100 Hz PPG spectrum by > 10 BPM and are not scored.",
+ "tune_patients": [
+  "1035",
+  "1107",
+  "1113",
+  "1156",
+  "1176",
+  "1213",
+  "1234",
+  "1259",
+  "1287",
+  "1298",
+  "1305",
+  "1360",
+  "1362",
+  "1386",
+  "1399"
+ ],
+ "test_patients": [
+  "1020",
+  "1024",
+  "1091",
+  "1097",
+  "1099",
+  "1115",
+  "1149",
+  "1180",
+  "1181",
+  "1217",
+  "1266",
+  "1275",
+  "1285",
+  "1292",
+  "1314"
+ ],
+ "test_other": [
+  "ubfc/subject1"
+ ],
+ "excluded_bad_reference": [
+  "1156_after",
+  "1292_before"
+ ]
+}
