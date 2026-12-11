@@ -19,7 +19,6 @@ The target users are in India, so the system must work on medium and dark skin t
 - The local folder is `anemia-screener/`. If it has no remote yet, add this one as `origin`. Default branch: `main`.
 - If the remote already has commits (e.g. a README or licence created on GitHub), pull and merge them first. Never force-push.
 - Commit after every working step with a clear message, and push at the end of each session. Never leave a session with uncommitted working code.
-- Never add a `Co-Authored-By: Claude` line or any other Claude attribution to commits or pull requests, even if the app suggests one.
 
 ## Never commit
 - Datasets (`data/`): their licences forbid redistribution.
@@ -75,8 +74,13 @@ Check `.gitignore` covers all of the above before the first push.
 **Timebox:** don't let M1 run past ~3 working sessions after the datasets arrive. If the criteria aren't met by then, report where it stands and move on to M2.
 
 ### M2 — hemoglobin baseline (offline, no camera)
-- Datasets (the user downloads into `data/`): CP-AnemiC (710 Ghanaian children, conjunctiva crops + Hb g/dL), Eyes-defy-anemia (218 full-eye photos, India/Italy, segmented conjunctiva + Hb). If access is granted, also the Girija dataset (IEEE DataPort, 1,485 Indian participants, conjunctiva/palm/nail + Hb; only 166 are anemic).
+**The system must work on Indian people. Indian data is the main training and test data; other datasets are secondary.**
+- **Primary: SEWA Rural anemia dataset** (Hugging Face `sewa-rural-care/anemia-survey-dataset`, `data/sewa/`). ~5,870 participants from rural Gujarat; conjunctiva, tongue and fingernail photos on Samsung phones with camera metadata; Hb from venous CBC (plus HemoCue); age, sex, pregnancy status. Gated: the user requests access and creates a Hugging Face token. Licence CC BY-NC 4.0 plus SEWA's data-use policy: **never redistribute raw files, never commit or upload them anywhere.** The full set is ~650 GB, mostly fingertip-video frames: download only what's needed (see below).
+- **Indian external test set: Eyes-defy-anemia** (`data/eyes_defy/`; the user downloads it, e.g. from the Kaggle mirror `harshwardhanfartale/eyes-defy-anemia`). 95 Indian + 123 Italian full-eye photos with sclera, hand-segmented conjunctiva and lab Hb. Cite the original authors (Dimauro et al.). Use the India folder as a held-out test set; never train on it.
+- **Secondary:** Ghana conjunctiva dataset (Mendeley `nt7r8hv2pz`, `data/ghana_conjunctiva/`; use original images only, never augmented copies) and the ImageHB sample (Panjab University, Indian children). Use for extra training or comparison, reported separately.
+- **Efficient SEWA download:** first inspect the Parquet schema. Read only the columns needed (participant ID, conjunctiva image, camera metadata, Hb values, age, sex, pregnancy status) using column projection (e.g. pyarrow or DuckDB over HTTP with the user's token), so the fingertip-video frames are never downloaded. Start with ~50 shards (~400 participants), check the data, then scale up. Store locally in `data/sewa/`.
 - A loader per dataset returning image, conjunctiva mask or crop, Hb, patient ID.
+- **Splits:** SEWA split by participant into train / validation / test (e.g. 70/15/15), stratified by Hb category and sex. Report on SEWA test and Eyes-defy India separately. Pregnant participants reported as their own group.
 - Features: mean and percentiles of R, G, B, R/G ratio, CIELAB a*.
 - Models: linear regression and random forest. Small data → no deep learning yet.
 - Evaluation: 5-fold cross-validation **split by patient**; mean absolute error in g/dL; sensitivity and specificity for anemia (WHO: Hb < 11 g/dL for children 6–59 months, < 12 for non-pregnant women, < 13 for men). Also train on one dataset and test on another.
@@ -84,10 +88,14 @@ Check `.gitignore` covers all of the above before the first push.
 
 **Checkpoint:** show the results table before M3.
 
-### M3 — sclera colour correction (the core idea)
-- Use Eyes-defy-anemia (full-eye photos include the sclera; CP-AnemiC crops don't).
+### M3 — lighting correction that works on Indian eyes (the core idea)
+**Required reading first:** Wemyss et al., PLOS ONE 2023 (sclera-based white balancing worked in Ghanaian children) and Wemyss et al., 2025 (the same approach largely failed in 486 pregnant women in India, likely because scleral pigmentation is more common there). Our contribution is fixing that failure, not repeating the method.
+- Use SEWA (if conjunctiva photos include the sclera) and Eyes-defy (full-eye photos).
 - Segment the sclera (start classical: thresholding plus eye landmarks; go learned only if needed).
-- Correct the colour so the sclera is neutral, then re-extract eyelid features.
+- **Pigmentation check:** measure whether the sclera is usable as a white reference (yellowing, brown patches, redness, too small). Report how often it fails on Indian eyes.
+- When the sclera is usable: correct the colour so it's neutral, then re-extract eyelid features.
+- **When it isn't:** fall back to another reference. Candidates: camera metadata (SEWA logs Camera2 settings), and screen-light ambient subtraction for live capture (one photo with the screen dark, one with it bright white; the difference cancels room light). Test whether screen light is strong enough at 20–30 cm.
+- Compare on Indian test sets: no correction vs sclera-only vs sclera + pigmentation check + fallback.
 - **Lighting stress test:** re-tint images to imitate warm, cool and dim lamps. Show that raw-feature predictions drift while corrected ones stay stable. This result is the headline of the project.
 - Reject the photo when the sclera looks abnormal (yellow or red) or is too small.
 
