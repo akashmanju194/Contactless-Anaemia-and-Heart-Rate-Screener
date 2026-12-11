@@ -112,7 +112,31 @@ def test_measurement_combine():
     assert m.confidence == "low" and m.n_passing == 3
 
 
+def test_who_thresholds():
+    from tracks.hemoglobin.who import is_anemic, who_threshold
+    assert who_threshold(3, "F") == 11.0 and who_threshold(8, "M") == 11.5 and who_threshold(13, "M") == 12.0
+    assert who_threshold(30, "F") == 12.0 and who_threshold(30, "M") == 13.0
+    assert is_anemic(12.5, 40, "M") and not is_anemic(12.5, 40, "F")
+
+
+def test_india_is_held_out():
+    """Loading the held-out India split without the explicit flag must fail,
+    before any file is read and without writing to the access log."""
+    from eval.datasets import eyes_defy
+    log_before = eyes_defy.ACCESS_LOG.read_text() if eyes_defy.ACCESS_LOG.exists() else None
+    try:
+        eyes_defy.load("india", root="/nonexistent")
+    except eyes_defy.HeldOutError:
+        pass
+    else:
+        raise AssertionError("India loaded without held_out_ok=True")
+    after = eyes_defy.ACCESS_LOG.read_text() if eyes_defy.ACCESS_LOG.exists() else None
+    assert after == log_before
+
+
 if __name__ == "__main__":
+    test_who_thresholds()
+    test_india_is_held_out()
     test_ubfc_loader()
     test_raw_avi_reader()
     test_ppg_reference_hr()

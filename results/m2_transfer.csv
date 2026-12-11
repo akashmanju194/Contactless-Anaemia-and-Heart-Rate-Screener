@@ -1,0 +1,19 @@
+experiment,test_on,model,n,n_anemic,sensitivity,specificity,pct_called_anemic,auc,spearman_vs_hb,mae,bias,pearson_r,mae_sd,sensitivity_sd,specificity_sd
+A: Ghana-trained classifier,Italy,always 'non-anemic' (baseline),120,23,0.0,100.0,0.0,nan,nan,,,,,,
+A: Ghana-trained classifier,Italy,logistic regression,120,23,82.609,90.722,23.333,0.912,-0.515,,,,,,
+A: Ghana-trained classifier,Italy,random forest,120,23,73.913,30.928,70.0,0.582,-0.217,,,,,,
+A: Ghana-trained classifier,Italy #1-31 (early batch),always 'non-anemic' (baseline),30,21,0.0,100.0,0.0,nan,nan,,,,,,
+A: Ghana-trained classifier,Italy #1-31 (early batch),logistic regression,30,21,85.714,88.889,63.333,0.926,-0.666,,,,,,
+A: Ghana-trained classifier,Italy #1-31 (early batch),random forest,30,21,71.429,22.222,73.333,0.415,0.344,,,,,,
+A: Ghana-trained classifier,Italy #32+ (later batch),always 'non-anemic' (baseline),90,2,0.0,100.0,0.0,nan,nan,,,,,,
+A: Ghana-trained classifier,Italy #32+ (later batch),logistic regression,90,2,50.0,90.909,10.0,0.767,-0.252,,,,,,
+A: Ghana-trained classifier,Italy #32+ (later batch),random forest,90,2,100.0,31.818,68.889,0.594,-0.203,,,,,,
+A: Ghana-trained classifier,India,always 'non-anemic' (baseline),93,66,0.0,100.0,0.0,nan,nan,,,,,,
+A: Ghana-trained classifier,India,logistic regression,93,66,27.273,77.778,25.806,0.59,-0.368,,,,,,
+A: Ghana-trained classifier,India,random forest,93,66,24.242,77.778,23.656,0.54,-0.084,,,,,,
+B: Italy 5-fold CV (Hb regression),Italy (CV),mean Hb (baseline),120.0,23.0,0.0,100.0,,,,1.618,-0.0,-0.214,0.012,0.0,0.0
+B: Italy 5-fold CV (Hb regression),Italy (CV),linear regression,120.0,23.0,58.261,92.577,,,,1.399,-0.012,0.536,0.017,4.434,0.771
+B: Italy 5-fold CV (Hb regression),Italy (CV),random forest,120.0,23.0,64.348,92.784,,,,1.128,0.078,0.686,0.022,1.739,0.922
+C: Italy-trained Hb regression,India,mean Hb (baseline),93,66,0.0,100.0,,,,2.573,2.301,-0.0,,,
+C: Italy-trained Hb regression,India,linear regression,93,66,48.485,77.778,,,,2.086,1.372,0.509,,,
+C: Italy-trained Hb regression,India,random forest,93,66,65.152,44.444,,,,1.707,0.331,0.45,,,
