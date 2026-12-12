@@ -28,6 +28,13 @@ ROI_LANDMARKS: dict[str, list[int]] = {
 # doesn't pull hair, eyebrows or background into the region.
 ROI_SHRINK = 0.85
 
+# Optional extra candidate: the whole face oval (includes eyes and mouth, but
+# averages ~10x more pixels, so sensor noise drops). It competes with the other
+# regions but is NOT part of the "all" average (mean_rgb), as in tuning.
+FACE_OVAL = [10, 338, 297, 332, 284, 251, 389, 356, 454, 323, 361, 288, 397, 365, 379, 378, 400, 377,
+             152, 148, 176, 149, 150, 136, 172, 58, 132, 93, 234, 127, 162, 21, 54, 103, 67, 109]
+FACE_SHRINK = 0.95
+
 # Skin filter (see `_skin_mean`).
 # 1) A pixel counts as skin if its chroma (Cr, Cb in YCrCb space) lies in a box
 #    that covers human skin tones across ethnicities (Chai & Ngan, 1999).
@@ -56,7 +63,8 @@ class FrameROIs:
 class FaceROITracker:
     """Runs FaceLandmarker on each frame and averages skin colour in the ROIs."""
 
-    def __init__(self, model_path: str | Path = DEFAULT_MODEL_PATH, skin_filter: bool = True):
+    def __init__(self, model_path: str | Path = DEFAULT_MODEL_PATH, skin_filter: bool = True,
+                 face_region: bool = False):
         model_path = Path(model_path)
         if not model_path.exists():
             raise FileNotFoundError(
@@ -70,6 +78,7 @@ class FaceROITracker:
         self._landmarker = vision.FaceLandmarker.create_from_options(options)
         self._last_ts_ms = -1
         self.skin_filter = skin_filter
+        self.face_region = face_region
 
     def close(self) -> None:
         self._landmarker.close()
@@ -109,6 +118,11 @@ class FaceROITracker:
                 kept_total += kept
         if kept_total == 0:
             return None
+        if self.face_region:
+            poly = _shrunk_hull(pts[FACE_OVAL], FACE_SHRINK)
+            pixels = _pixels_in_polygon(rgb, poly)
+            polygons["face"] = poly
+            roi_rgb["face"] = (_skin_mean(pixels) if self.skin_filter else _plain_mean(pixels))[0]
         return FrameROIs(polygons=polygons, roi_rgb=roi_rgb, mean_rgb=sums / kept_total,
                          pixel_count=kept_total, skin_fraction=kept_total / max(area_total, 1))
 

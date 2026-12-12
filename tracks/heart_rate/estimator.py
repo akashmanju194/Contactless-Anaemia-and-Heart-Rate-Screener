@@ -21,7 +21,7 @@ class HREstimate:
     timestamp: float               # time (s) of the newest sample in the window
     bpm: float                     # spectral-peak heart rate of the chosen region
     snr_db: float                  # its quality score
-    reliable: bool                 # snr_db >= threshold
+    reliable: bool                 # snr_db >= threshold (and, if enabled, another region agrees)
     roi: str                       # which region was chosen
     roi_snr: dict[str, float]      # SNR of every candidate region
     bvp: np.ndarray = field(repr=False)  # filtered pulse waveform, for display
@@ -37,14 +37,20 @@ class HeartRateEstimator:
     The region with the highest SNR wins. Lighting is rarely even across the
     face: a cheek in shadow or a forehead under a fringe gives a noisy signal,
     and averaging it with good regions dilutes the pulse.
+
+    Agreement gate (`agreement_bpm`): a winning region can be a strong peak
+    that is not the pulse (a lighting flicker, a head-movement rhythm). If no
+    other region finds a rate within `agreement_bpm`, the estimate is marked
+    unreliable. None = off.
     """
 
     def __init__(self, window_sec: float = 10.0, fs: float = 30.0,
                  snr_threshold_db: float = 3.5, band: tuple[float, float] = HR_BAND_HZ,
-                 method: str = "pos"):
+                 method: str = "pos", agreement_bpm: float | None = None):
         if method not in ("pos", "chrom"):
             raise ValueError(f"unknown rPPG method {method!r}")
         self.method = method
+        self.agreement_bpm = agreement_bpm
         self.window_sec = window_sec
         self.fs = fs
         self.snr_threshold_db = snr_threshold_db
@@ -104,6 +110,10 @@ class HeartRateEstimator:
 
         best = max(results, key=lambda k: results[k][0].snr_db)
         spec, bvp = results[best]
+        reliable = spec.snr_db >= self.snr_threshold_db
+        if self.agreement_bpm is not None:
+            reliable &= any(abs(v[0].bpm - spec.bpm) <= self.agreement_bpm
+                            for k, v in results.items() if k != best)
         return HREstimate(timestamp=float(t[-1]), bpm=spec.bpm, snr_db=spec.snr_db,
-                          reliable=spec.snr_db >= self.snr_threshold_db, roi=best,
+                          reliable=bool(reliable), roi=best,
                           roi_snr={k: v[0].snr_db for k, v in results.items()}, bvp=bvp)

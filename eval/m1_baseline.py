@@ -58,7 +58,7 @@ def run_one(dataset: str, rec_id: str) -> dict:
     prev_c = None
     t_last = 0.0
     t0 = time.time()
-    with HeartRatePipeline() as pipe:               # live-app defaults
+    with HeartRatePipeline(profile="legacy") as pipe:  # the live defaults at M1 baseline time
         for t, frame in rec.frames():
             res = pipe.process(frame, t)
             n_frames += 1

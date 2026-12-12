@@ -14,6 +14,7 @@ from pathlib import Path
 import numpy as np
 
 from .estimator import HeartRateEstimator, HREstimate
+from .profiles import HRProfile, get_profile
 from .roi import DEFAULT_MODEL_PATH, FaceROITracker, FrameROIs
 
 FACE_LOST_RESET_SEC = 0.5  # a gap longer than this would corrupt the window, so start over
@@ -27,11 +28,14 @@ class FrameResult:
 
 
 class HeartRatePipeline:
-    def __init__(self, model_path: str | Path = DEFAULT_MODEL_PATH, window_sec: float = 10.0,
-                 snr_threshold_db: float = 3.5, skin_filter: bool = True,
-                 update_every: float = 1.0):
-        self.tracker = FaceROITracker(model_path, skin_filter=skin_filter)
-        self.estimator = HeartRateEstimator(window_sec=window_sec, snr_threshold_db=snr_threshold_db)
+    """`profile`: a name from profiles.PROFILES ("tuned" default, "legacy") or an HRProfile."""
+
+    def __init__(self, model_path: str | Path = DEFAULT_MODEL_PATH,
+                 profile: HRProfile | str | None = None, update_every: float = 1.0):
+        self.profile = p = get_profile(profile)
+        self.tracker = FaceROITracker(model_path, skin_filter=p.skin_filter, face_region=p.face_region)
+        self.estimator = HeartRateEstimator(window_sec=p.window_sec, snr_threshold_db=p.snr_threshold_db,
+                                            method=p.method, agreement_bpm=p.agreement_bpm)
         self.update_every = update_every
         self._last_update: float | None = None
         self._last_face_t: float | None = None

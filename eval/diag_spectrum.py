@@ -21,7 +21,7 @@ from scipy.signal import welch
 vid = sys.argv[1]
 rec = MCD().load(vid)
 ts, rgb = [], {}
-with HeartRatePipeline() as pipe:
+with HeartRatePipeline(profile="legacy") as pipe:
     for t, frame in rec.frames():
         res = pipe.process(frame, t)
         if res.rois is not None:

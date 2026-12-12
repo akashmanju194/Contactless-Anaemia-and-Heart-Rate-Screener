@@ -29,8 +29,7 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "eval" / "recordings" / "traces"
-FACE_OVAL = [10, 338, 297, 332, 284, 251, 389, 356, 454, 323, 361, 288, 397, 365, 379, 378, 400, 377,
-             152, 148, 176, 149, 150, 136, 172, 58, 132, 93, 234, 127, 162, 21, 54, 103, 67, 109]
+from tracks.heart_rate.roi import FACE_OVAL, FACE_SHRINK  # noqa: E402  (same region as the live app)
 
 
 def trace_path(dataset: str, rec_id: str) -> Path:
@@ -72,7 +71,7 @@ def record(dataset: str, rec_id: str) -> str:
             h, w = frame.shape[:2]
             pts = np.array([[p.x * w, p.y * h] for p in res.face_landmarks[0]], dtype=np.float32)
             for name, idx in regions.items():
-                px = _pixels_in_polygon(rgb, _shrunk_hull(pts[idx], ROI_SHRINK if name != "face" else 0.95))
+                px = _pixels_in_polygon(rgb, _shrunk_hull(pts[idx], ROI_SHRINK if name != "face" else FACE_SHRINK))
                 for k, fn in (("skin", _skin_mean), ("plain", _plain_mean)):
                     m, n = fn(px)
                     cols[f"{name}_{k}"].append(m)

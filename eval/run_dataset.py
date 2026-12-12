@@ -3,6 +3,7 @@
     python -m eval.run_dataset ubfc                      # all downloaded subjects
     python -m eval.run_dataset ubfc --subjects subject1 subject3
     python -m eval.run_dataset ubfc --window 15 --tag w15
+    python -m eval.run_dataset ubfc --profile legacy --tag legacy
 
 Each video goes through exactly the same HeartRatePipeline as the live app.
 Every estimate (one per second, covering the last `window` seconds) is
@@ -20,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import dataclasses
 import time
 from pathlib import Path
 
@@ -27,15 +29,16 @@ import numpy as np
 
 from eval.datasets import DATASETS
 from tracks.heart_rate.pipeline import HeartRatePipeline
+from tracks.heart_rate.profiles import DEFAULT_PROFILE, PROFILES, HRProfile, get_profile
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def run_recording(rec, window: float, snr_threshold: float, skin_filter: bool):
+def run_recording(rec, profile: HRProfile):
     rows = []
     n_frames = n_face = 0
-    with HeartRatePipeline(window_sec=window, snr_threshold_db=snr_threshold,
-                           skin_filter=skin_filter) as pipe:
+    window = profile.window_sec
+    with HeartRatePipeline(profile=profile) as pipe:
         for t, frame in rec.frames():
             res = pipe.process(frame, t)
             n_frames += 1
@@ -67,11 +70,17 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("dataset", choices=sorted(DATASETS))
     ap.add_argument("--subjects", nargs="*")
-    ap.add_argument("--window", type=float, default=10.0)
-    ap.add_argument("--snr-threshold", type=float, default=3.5)
+    ap.add_argument("--profile", choices=sorted(PROFILES), default=DEFAULT_PROFILE)
+    ap.add_argument("--window", type=float, help="override the profile's window, s")
+    ap.add_argument("--snr-threshold", type=float, help="override the profile's SNR gate, dB")
     ap.add_argument("--no-skin-filter", action="store_true")
     ap.add_argument("--tag", default="baseline", help="name for the output files")
     args = ap.parse_args()
+    prof = get_profile(args.profile)
+    prof = dataclasses.replace(prof, window_sec=args.window or prof.window_sec,
+                               snr_threshold_db=prof.snr_threshold_db if args.snr_threshold is None
+                               else args.snr_threshold,
+                               skin_filter=prof.skin_filter and not args.no_skin_filter)
 
     ds = DATASETS[args.dataset]()
     subjects = args.subjects or ds.subject_ids()
@@ -82,7 +91,7 @@ def main() -> None:
     for s in subjects:
         rec = ds.load(s)
         t0 = time.time()
-        rows, n_frames, n_face = run_recording(rec, args.window, args.snr_threshold, not args.no_skin_filter)
+        rows, n_frames, n_face = run_recording(rec, prof)
         all_rows += rows
         sm = dict(subject=s, skin_tone=rec.skin_tone or "unlabelled",
                   duration_s=round(float(rec.gt_time[-1]), 1),
@@ -116,8 +125,9 @@ def main() -> None:
     cols = list(summary[0])
     md = [f"# {args.dataset} — {args.tag}",
           "",
-          f"window {args.window:g} s, SNR threshold {args.snr_threshold:g} dB, "
-          f"skin filter {'off' if args.no_skin_filter else 'on'}, {len(subjects)} subjects",
+          f"profile {prof.name}: window {prof.window_sec:g} s, SNR threshold {prof.snr_threshold_db:g} dB, "
+          f"skin filter {'on' if prof.skin_filter else 'off'}, face region {'on' if prof.face_region else 'off'}, "
+          f"agreement gate {prof.agreement_bpm or 'off'}, {len(subjects)} subjects",
           "",
           "| " + " | ".join(cols) + " |",
           "|" + "---|" * len(cols)]

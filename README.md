@@ -20,6 +20,7 @@ pip install -r requirements.txt
 ```bash
 python -m app.live_hr           # live view
 python -m app.live_hr --log     # + CSV in eval/logs/ (or press "l" while running)
+python -m app.live_hr --profile legacy   # the settings used before M1 tuning
 python -m tests.test_pipeline   # synthetic checks, no camera needed
 ```
 
@@ -44,16 +45,26 @@ so expect some lag when the heart rate is changing.
 ## How the heart-rate pipeline works
 
 ```
-webcam frame ─► FaceLandmarker (468 pts) ─► forehead, left cheek, right cheek polygons
-            ─► skin filter ─► mean R,G,B per region, and all regions together
-last 10 s, for each of the 4 ─► resample to 30 Hz ─► POS ─► detrend ─► band-pass 0.7-3 Hz
+webcam frame ─► FaceLandmarker (468 pts) ─► forehead, left cheek, right cheek, whole-face oval
+            ─► mean R,G,B per region, plus the 3 small regions together ("all")
+last 10 s, for each of the 5 ─► resample to 30 Hz ─► POS ─► detrend ─► band-pass 0.7-3 Hz
             ─► Hann + FFT ─► peak = heart rate;  peak power / other power = SNR
-pick the candidate with the highest SNR ─► show it if SNR >= threshold
+pick the candidate with the highest SNR ─► show it if SNR >= 3.5 dB
+                                           AND another region agrees within 5 BPM
 ```
 
-- **Skin filter** (`roi.py`): keeps pixels whose chroma (Cr/Cb) looks like skin, dropping
-  hair, brows and glasses. Of those, it drops the darkest and brightest 10% (shadows and glare).
-  Turn it off with `--no-skin-filter` to compare.
+**Settings profiles** (`tracks/heart_rate/profiles.py`). `tuned` is the default. It was chosen
+from 384 settings on half the MCD-rPPG patients and checked once on the other half
+(`results/hr_tuning.md`). `legacy` is the pre-tuning setup: skin filter on, no face oval,
+no agreement gate. Use `--profile legacy` to switch back.
+
+- **Whole-face oval:** about 10× more pixels than a cheek, so less camera noise. It competes as an
+  extra candidate and is drawn only when it wins.
+- **Agreement gate:** a strong peak in one region can be a flicker or a head-movement rhythm.
+  If no other region finds a rate within 5 BPM, the app says "Hold still" instead of a number.
+- **Skin filter** (`roi.py`, off in `tuned`): keeps pixels whose chroma (Cr/Cb) looks like skin,
+  then drops the darkest and brightest 10%. On the tune half, turning it off scored slightly
+  better (useful 59.0% → 61.5% on its own), and the best setting overall had it off. Why is not tested.
 - **Best region:** lighting is rarely even across a face. Averaging a shadowed cheek
   with a well-lit one dilutes the pulse, so each region is scored separately and the best one wins.
   The chosen region is drawn with a thicker outline, and every region's SNR is logged.
@@ -70,6 +81,8 @@ pick the candidate with the highest SNR ─► show it if SNR >= threshold
   makes the peak position smoother but does not add information. Longer windows give finer
   resolution but respond more slowly.
 - **SNR gate:** below `--snr-threshold` (3.5 dB by default) the app shows *"Hold still / improve lighting"*.
+  Known limit: above ~105 BPM (e.g. after exercise) the pulse is often too weak in the face colour
+  and the app can show a wrong, too-low number (see `STATUS.md`).
   Taking the best of 4 candidates gives noise more chances to look good. On synthetic pure noise,
   the best-of-4 SNR passes 3 dB ~7% of the time and 3.5 dB ~3%, hence 3.5. Tune it with your own logs.
 
@@ -100,12 +113,16 @@ and use the same folder layout.
 ```
 app/live_hr.py                  live demo + CSV logging
 tracks/heart_rate/pipeline.py   frame -> ROIs -> estimate; shared by live app and dataset runs
-tracks/heart_rate/roi.py        landmarks -> ROIs -> skin-filtered mean RGB
-tracks/heart_rate/pos.py        POS algorithm
+tracks/heart_rate/profiles.py   named settings: tuned (default), legacy
+tracks/heart_rate/roi.py        landmarks -> ROIs -> mean RGB (optional skin filter, face oval)
+tracks/heart_rate/pos.py        POS algorithm (chrom.py: CHROM, optional, lost in tuning)
 tracks/heart_rate/spectral.py   resample, band-pass, FFT peak, SNR
-tracks/heart_rate/estimator.py  sliding 10 s window, best-SNR region
+tracks/heart_rate/estimator.py  sliding 10 s window, best-SNR region, agreement gate
+tracks/heart_rate/measurement.py 30 s measurement -> one BPM + confidence
 eval/datasets/                  dataset loaders (common Recording interface); ubfc.py
-eval/run_dataset.py             score the pipeline on a dataset
+eval/run_dataset.py             score the pipeline on a dataset (--profile)
+eval/trace_cache.py, replay.py  record face colours once, replay settings fast (tuning)
+eval/tune_hr.py                 tune on the tune half, report once on the test half
 eval/compare.py                 app log vs oximeter readings
 scripts/download_ubfc.py        fetch UBFC-rPPG DATASET_2 from Google Drive
 tests/                          synthetic-signal and loader tests

@@ -3,6 +3,7 @@
 Run from the project root:
     python -m app.live_hr                 # live view
     python -m app.live_hr --log           # also write eval/logs/hr_<time>.csv
+    python -m app.live_hr --profile legacy   # the settings used before M1 tuning
 
 Keys (click the video window first):
     q        quit
@@ -15,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import dataclasses
 import time
 from datetime import datetime
 from pathlib import Path
@@ -24,11 +26,12 @@ import numpy as np
 
 from tracks.heart_rate import HREstimate
 from tracks.heart_rate.pipeline import HeartRatePipeline
+from tracks.heart_rate.profiles import DEFAULT_PROFILE, PROFILES, get_profile
 from tracks.heart_rate.roi import DEFAULT_MODEL_PATH
 
 LOG_DIR = Path(__file__).resolve().parents[1] / "eval" / "logs"
 GREEN, AMBER, RED, WHITE, CYAN = (80, 220, 80), (0, 180, 255), (60, 60, 230), (255, 255, 255), (230, 200, 60)
-REGIONS = ("forehead", "left_cheek", "right_cheek")
+REGIONS = ("forehead", "left_cheek", "right_cheek", "face")  # "face" exists only if the profile uses it
 KEY_ENTER = (13, 10)
 KEY_BACKSPACE = (8, 127)
 KEY_ESC = 27
@@ -129,13 +132,24 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--camera", type=int, default=0, help="camera index (default 0)")
     ap.add_argument("--model", type=Path, default=DEFAULT_MODEL_PATH, help="face_landmarker.task path")
-    ap.add_argument("--window", type=float, default=10.0, help="analysis window, seconds")
-    ap.add_argument("--snr-threshold", type=float, default=3.5, help="min SNR (dB) to show a BPM")
+    ap.add_argument("--profile", choices=sorted(PROFILES), default=DEFAULT_PROFILE,
+                    help=f"named settings (default {DEFAULT_PROFILE}; 'legacy' = before M1 tuning)")
+    ap.add_argument("--window", type=float, help="override the profile's analysis window, seconds")
+    ap.add_argument("--snr-threshold", type=float, help="override the profile's min SNR (dB) to show a BPM")
     ap.add_argument("--log", action="store_true", help="start with CSV logging on")
     ap.add_argument("--no-mirror", action="store_true", help="don't mirror the preview")
     ap.add_argument("--no-skin-filter", action="store_true", help="average all pixels in each region")
     ap.add_argument("--no-camera-lock", action="store_true", help="leave auto exposure / WB on")
     args = ap.parse_args()
+    prof = get_profile(args.profile)
+    prof = dataclasses.replace(prof, window_sec=args.window or prof.window_sec,
+                               snr_threshold_db=prof.snr_threshold_db if args.snr_threshold is None
+                               else args.snr_threshold,
+                               skin_filter=prof.skin_filter and not args.no_skin_filter)
+    print(f"[settings] profile {prof.name}: {prof.method.upper()}, window {prof.window_sec:g} s, "
+          f"SNR gate {prof.snr_threshold_db:g} dB, skin filter {'on' if prof.skin_filter else 'off'}, "
+          f"face region {'on' if prof.face_region else 'off'}, "
+          f"agreement gate {f'{prof.agreement_bpm:g} BPM' if prof.agreement_bpm else 'off'}")
 
     cap = cv2.VideoCapture(args.camera)
     if not cap.isOpened():
@@ -155,8 +169,7 @@ def main() -> None:
     entry = ""                       # oximeter digits being typed
     last_ref: tuple[int, str] | None = None  # (bpm, clock time) of the last saved reading
 
-    with HeartRatePipeline(args.model, window_sec=args.window, snr_threshold_db=args.snr_threshold,
-                           skin_filter=not args.no_skin_filter) as pipeline:
+    with HeartRatePipeline(args.model, profile=prof) as pipeline:
         estimator = pipeline.estimator
         while True:
             ok, frame = cap.read()
@@ -183,13 +196,16 @@ def main() -> None:
             colour = GREEN if (latest and latest.reliable) else AMBER
             if rois is not None:
                 for name, poly in rois.polygons.items():
-                    chosen = latest is not None and latest.roi in (name, "all")
+                    chosen = latest is not None and (latest.roi == name or
+                                                     (latest.roi == "all" and name != "face"))
+                    if name == "face" and not chosen:
+                        continue                        # don't clutter the view with the oval
                     cv2.polylines(frame, [poly], True, colour, 3 if chosen else 1, cv2.LINE_AA)
 
             if rois is None:
                 draw_text(frame, "No face detected", (20, 45), 1.0, RED)
             elif latest is None:
-                pct = min(100, int(100 * estimator.buffered_sec / args.window))
+                pct = min(100, int(100 * estimator.buffered_sec / prof.window_sec))
                 draw_text(frame, f"Measuring... {pct}%", (20, 45), 1.0)
             elif latest.reliable:
                 draw_text(frame, f"{latest.bpm:.0f} BPM", (20, 50), 1.4, GREEN, 3)
@@ -197,7 +213,8 @@ def main() -> None:
                 draw_text(frame, "Hold still / improve lighting", (20, 45), 0.9, AMBER)
 
             snr_txt = f"SNR {latest.snr_db:+.1f} dB ({latest.roi})" if latest else "SNR --"
-            draw_text(frame, f"{snr_txt}  min {args.snr_threshold:+.1f}  {fps:.0f} fps", (20, 85), 0.55)
+            draw_text(frame, f"{snr_txt}  min {prof.snr_threshold_db:+.1f}  {fps:.0f} fps  [{prof.name}]",
+                      (20, 85), 0.55)
 
             fw = frame.shape[1]
             draw_text(frame, datetime.now().strftime("%H:%M:%S"), (fw - 130, 70), 0.7)

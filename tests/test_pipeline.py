@@ -131,7 +131,43 @@ def test_chrom_option_finds_rate():
         r = est.estimate()
         print(f"  CHROM true {bpm} -> {r.bpm:.1f} BPM, SNR {r.snr_db:+.1f}")
         assert abs(r.bpm - bpm) < 3.0, (bpm, r.bpm)
-    assert HeartRateEstimator().method == "pos"            # live default unchanged
+    assert HeartRateEstimator().method == "pos"            # POS stays the default method
+
+
+def test_agreement_gate():
+    """With the gate on, a lone region's peak is not shown; a peak two regions share is."""
+    from tracks.heart_rate.profiles import get_profile
+    p = get_profile()                                       # default profile
+    t, clean = synth_trace(80, noise=0.0005, seed=7)
+    _, other = synth_trace(80, noise=0.0005, seed=8)
+    _, noise = synth_trace(80, pulse_amp=0.0, noise=0.004, seed=9)
+    for regions, expect in (({"forehead": clean, "left_cheek": other}, True),   # two agree
+                            ({"forehead": clean, "left_cheek": noise}, False)): # only one has a pulse
+        est = HeartRateEstimator(window_sec=p.window_sec, agreement_bpm=p.agreement_bpm)
+        for i, ti in enumerate(t):
+            est.add_sample(ti, {k: v[i] for k, v in regions.items()})
+        r = est.estimate()
+        print(f"  regions {list(regions)}: {r.bpm:.1f} BPM, SNR {r.snr_db:+.1f}, reliable={r.reliable}")
+        assert abs(r.bpm - 80) < 3.0 and r.snr_db >= p.snr_threshold_db
+        assert r.reliable is expect
+
+
+def test_profiles():
+    from tracks.heart_rate.profiles import DEFAULT_PROFILE, PROFILES, get_profile
+    assert DEFAULT_PROFILE == "tuned" and get_profile().name == "tuned"
+    tuned, legacy = PROFILES["tuned"], PROFILES["legacy"]
+    # tuned = eval/splits/hr_choice.json (frozen on the tune half)
+    import json
+    from pathlib import Path
+    ch = json.loads((Path(__file__).resolve().parents[1] / "eval/splits/hr_choice.json").read_text())
+    assert (tuned.method, tuned.window_sec, tuned.skin_filter) == (ch["core"]["method"], ch["core"]["window"],
+                                                                  ch["core"]["skin"])
+    assert tuned.snr_threshold_db == ch["policy"]["snr_db"]
+    assert tuned.face_region == ("face" in ch["policy"]["regions"])
+    assert (tuned.agreement_bpm is not None) == ch["policy"]["agreement"]
+    # legacy = the settings before tuning
+    assert (legacy.method, legacy.window_sec, legacy.snr_threshold_db, legacy.skin_filter,
+            legacy.face_region, legacy.agreement_bpm) == ("pos", 10.0, 3.5, True, False, None)
 
 
 if __name__ == "__main__":
