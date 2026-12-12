@@ -66,18 +66,18 @@ def region_results(dataset: str, rec_id: str, core: Core, rec=None) -> dict:
     """Per-estimate times, reference HR, and BPM/SNR of every region."""
     tag = f"{dataset}__{rec_id}__{core.method}_w{core.window:g}_{'skin' if core.skin else 'plain'}.npz"
     cached = CACHE / tag
-    if cached.exists():
-        z = np.load(cached)
-        return {k: z[k] for k in z.files}
     if rec is None:
         from eval.datasets import DATASETS
         rec = DATASETS[dataset]().load(rec_id)
+    if cached.exists():
+        z = np.load(cached)
+        return _with_reference({k: z[k] for k in z.files}, rec, core.window)
     tr = np.load(trace_path(dataset, rec_id))
     t = tr["t"]
     rgb = _region_samples(tr, core.skin)
     face = np.isfinite(tr["forehead_plain"]).all(1)
     est = HeartRateEstimator(window_sec=core.window, method=core.method)
-    times, ref, bpm, snr = [], [], [], []
+    times, bpm, snr = [], [], []
     last_update, last_face = None, None
     for i, ti in enumerate(t):
         if not face[i]:
@@ -101,15 +101,22 @@ def region_results(dataset: str, rec_id: str, core: Core, rec=None) -> dict:
                 row_b.append(res[0].bpm if res else np.nan)
                 row_s.append(res[0].snr_db if res else -np.inf)
             times.append(ti)
-            ref.append(rec.reference_hr(ti - core.window, ti))
             bpm.append(row_b)
             snr.append(row_s)
-    out = dict(t=np.array(times), ref=np.array(ref), bpm=np.array(bpm).reshape(-1, len(ALL_REGIONS)),
-               snr=np.array(snr).reshape(-1, len(ALL_REGIONS)), t_end=np.array(t[-1]),
-               meas_ref=np.array([rec.reference_hr(s, s + MEASUREMENT_SEC)
-                                  for s in np.arange(0, t[-1] + 0.5 - MEASUREMENT_SEC, MEASUREMENT_SEC)]))
+    out = dict(t=np.array(times), bpm=np.array(bpm).reshape(-1, len(ALL_REGIONS)),
+               snr=np.array(snr).reshape(-1, len(ALL_REGIONS)), t_end=np.array(t[-1]))
     CACHE.mkdir(parents=True, exist_ok=True)
     np.savez(cached, **out)
+    return _with_reference(out, rec, core.window)
+
+
+def _with_reference(out: dict, rec, window: float) -> dict:
+    """Reference HR is recomputed every time (never cached), so a fix to the
+    reference can't be hidden by stale cached values."""
+    out = {k: v for k, v in out.items() if k not in ("ref", "meas_ref")}
+    out["ref"] = np.array([rec.reference_hr(ti - window, ti) for ti in out["t"]])
+    out["meas_ref"] = np.array([rec.reference_hr(s, s + MEASUREMENT_SEC)
+                                for s in np.arange(0, float(out["t_end"]) + 0.5 - MEASUREMENT_SEC, MEASUREMENT_SEC)])
     return out
 
 

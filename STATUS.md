@@ -1,30 +1,36 @@
 # STATUS — contactless anemia + vitals screener
 
-Updated 2026-12-11. Full tables in `results/`; datasets in `data/README_local.md` (local only). Heart rate tuned offline (results below); live defaults unchanged until approved.
+Updated 2026-12-12. Full tables in `results/`; datasets in `data/README_local.md` (local only). **M1 (heart rate) is frozen.**
 
-## Track 1 — heart rate (M1 baseline, live defaults)
+## Track 1 — heart rate: M1 frozen (2026-12-12)
 
-| data | videos | shown % | MAE shown (BPM) | ≤5 BPM shown % | mean SNR dB | 30 s measurement ≤5 BPM % | high-confidence ≤5 BPM % (n) |
-|---|---|---|---|---|---|---|---|
-| UBFC rest | 1 | 100 | 2.5 | 90 | 6.5 | 100 | 100 (1) |
-| MCD rest | 30 | 50 | 8.2 | 82 | 3.8 | 71 | 95 (56) |
-| MCD post-exercise | 30 | 37 | 10.7 | 76 | 3.1 | 67 | 94 (36) |
-| all | 61 | 44 | 9.2 | 79 | 3.5 | 70 | 95 (93) |
+**Live default = `tuned` profile:** POS, 10 s window, skin filter off, whole-face oval as an extra region, and an agreement gate (another region within 5 BPM). `python -m app.live_hr --profile legacy` gives the old settings.
 
-UCLA: ground truth only (no videos in the download), not run.
+**Data.** All 30 tune/test subjects are **MCD-rPPG** patients (FullHD webcam, one rest and one post-exercise video each). They are split by patient, 15 to tune and 15 to test, balanced by heart rate. UBFC (1 subject) is test only. UCLA has ground truth only, no videos. 2 recordings with broken references are not scored.
 
-**Problems.** (1) Fails when the true HR is above ~90: median per-video error 4.2 BPM at HR ≤ 90, 21.7 at 90–105, 46.6 above 105; estimates stay at 65–80. A full-length spectrum shows the pulse is *missing* from the face-colour signal in these videos (5% of power at the true HR = noise, vs 47–57% on a good video), so better peak-picking won't fix it. (2) Two MCD references are broken (1292_before, 1156_after). (3) M1 exit target (≥ 80% within 5 BPM) not met: 70%. Showing only high/medium-confidence results gives 88%, but a result only 52% of the time. (4) Only 1 UBFC subject.
+| test half (29 MCD recordings) | useful % | shown % | ≤5 BPM of shown % | meas MAE | per-second coverage % |
+|---|---|---|---|---|---|
+| legacy (old defaults) | 57.3 | 75.8 | 75.6 | 9.6 | 47.0 |
+| **tuned (live default)** | 65.6 | 77.1 | **85.1** | 6.8 | 56.2 |
 
-**Tuning (2026-12-11, `results/hr_tuning.md`).** 30 MCD patients split by patient into tune/test halves (balanced by heart rate). 384 settings scored on the tune half; the winner was frozen, then scored once on the test half:
+The M1 exit target (≥ 80% of shown measurements within 5 BPM) is met on held-out patients. By true heart rate (tuned):
+- ≤ 90 BPM: 97.5% (15 recordings, 9 patients).
+- 90–105: 72.7% (11, 8).
+- **> 105: 0%** (3 recordings, 2 patients). It still shows a wrong number 44% of the time.
 
-| test half (29 MCD recordings) | useful % | shown % | ≤5 BPM of shown % | meas MAE |
-|---|---|---|---|---|
-| live defaults | 57.3 | 75.8 | 75.6 | 9.6 |
-| tuned: skin filter off + whole-face region + agreement gate | 65.6 | 77.1 | **85.1** | 6.8 |
+UBFC: 100%. Tables: `results/hr_tuning.md`, `hr_tuning_tune.md`; pre-tuning baseline (61 videos): `m1_baseline.md`.
 
-The M1 exit target (≥ 80% of shown measurements within 5 BPM) is met on the test half. Heart rates ≤ 90: 97.5%. Rates above 105 BPM still fail (0%). **Defaults are not changed yet, pending your approval.**
+**Reference fix.** In 6 MCD recordings the PPG reference counted each beat twice in places (a small second bump in the pulse wave), so it jumped to double, e.g. 1259_before at rest: 0.72 s intervals → 0.36 s. Peaks must now be ≥ 30% as prominent as nearby beats. The rule was set on tune-half PPG and applied unchanged everywhere. The tune half's ">105 BPM" group dropped from 8 to 4 recordings, and this explains the 2 references already excluded (they stay excluded). Re-tuning picked the same setting, and the test half came out the same. Round-1 files: `*_round1.*`.
 
-**Next:** if approved, switch the live defaults. Then make the app say "retry" instead of guessing when the rate looks high and the signal is weak. Test that live with the oximeter, and get UBFC/UCLA for more fast-heart-rate data.
+**Why > 105 BPM fails** (tune half only):
+- (a) Not the band-pass (150 BPM passes at gain 0.89), and not mainly the gate: its harmonic bonus favours low rates by only 0.3 dB, while right answers above 105 have 4.6 dB less SNR than at rest. The pulse is weak.
+- (b) Half-rate lock in 25% of seconds. Most wrong answers spread over 50–80 BPM, so there's no single clear cause and no algorithm change.
+- (c) Too few fast videos to judge: 3 test and 4 tune recordings.
+
+**After M1 (not started):**
+- Say "retry" instead of a number when the rate may be high and the signal is weak.
+- A live test with the oximeter (you).
+- More fast-heart-rate data (UBFC, UCLA videos).
 
 ## Track 2 — hemoglobin (M2 baseline, colour features)
 
