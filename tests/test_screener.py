@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from app.screener import EyelidOutcome, advice, check_eyelid, hr_text, result_screen
+from app.screener import EyelidOutcome, advice, check_eyelid, check_photo_file, hr_text, result_screen
 from tracks.heart_rate.measurement import combine
 from tracks.hemoglobin.model import FEATURES, AnemiaModel
 
@@ -49,6 +49,35 @@ def test_eyelid_quality_checks():
         out = check_eyelid(crops, m)
         print(f"  {name} photo -> {out.reason}")
         assert not out.ok and out.reason == expect
+
+
+def test_photo_file():
+    """Eyelid check from a photo file (as from a phone); unreadable files get a clear message."""
+    import tempfile
+    from pathlib import Path
+
+    import cv2
+    m = dummy_model()
+    with tempfile.TemporaryDirectory() as d:
+        good, bad = Path(d) / "eye.jpg", Path(d) / "eye.heic"
+        cv2.imwrite(str(good), eye_like()[0])            # the test makes its own fake photo
+        bad.write_bytes(b"not an image")
+        out = check_photo_file(str(good), m)
+        print(f"  photo file -> ok={out.ok}")
+        assert out.ok and out.probability is not None
+        out = check_photo_file(str(bad), m)
+        print(f"  unreadable file -> {out.reason}")
+        assert not out.ok and "could not read" in out.reason
+
+
+def test_sclera_features():
+    """The fake eye has an eye white above the red eyelid: the sclera features must be found."""
+    from tracks.hemoglobin import eyelid
+    from tracks.hemoglobin.model import features
+    r = eyelid.analyse(eye_like()[0])
+    x = features(r.image, r.mask)
+    assert x is not None and len(x) == len(FEATURES) and not np.isnan(x).any(), x
+    assert x[FEATURES.index("a_minus_sclera")] > 10          # eyelid much redder than the eye white
 
 
 def test_advice_and_result_screen():

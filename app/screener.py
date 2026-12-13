@@ -4,12 +4,19 @@ Run from the project root (on macOS, in Terminal.app so it can use the camera):
     python -m app.screener                 # full screening
     python -m app.screener --only eyelid   # just the eyelid check
     python -m app.screener --only hr       # just the heart-rate measurement
+    python -m app.screener --photo eye.jpg # eyelid step uses a photo file (e.g. from a phone)
+    python -m app.screener --only eyelid --photo eye.jpg   # check a photo file, no camera needed
+
+Photo file: a close-up phone photo of the pulled-down lower eyelid (the red inner
+eyelid and some eye white filling most of the picture) is usually much better than
+a laptop webcam. JPG or PNG; iPhone HEIC photos must be exported as JPG first.
 
 Keys (click the window first): SPACE = start / take photo / use photo,
 R = retake / restart, S = skip a step, Q = quit.
 
 Privacy: no photo or video is ever written to disk. Frames stay in memory and
-the eyelid photo is dropped as soon as the result is shown.
+the eyelid photo is dropped as soon as the result is shown. A --photo file is
+only read, never copied or changed.
 
 This is a screening tool, not a diagnosis.
 """
@@ -19,6 +26,7 @@ from __future__ import annotations
 import argparse
 import time
 from dataclasses import dataclass
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -106,6 +114,14 @@ def check_eyelid(crops: list[np.ndarray], model: AnemiaModel) -> EyelidOutcome:
     return EyelidOutcome(True, "", p, p >= model.threshold, prev)
 
 
+def check_photo_file(path: str, model: AnemiaModel) -> EyelidOutcome:
+    """Eyelid check on a photo file instead of the webcam (read only; nothing is saved)."""
+    img = cv2.imread(path)              # applies the phone's rotation (EXIF) automatically
+    if img is None:
+        return EyelidOutcome(False, "could not read the photo file - use JPG or PNG")
+    return check_eyelid([img], model)
+
+
 def advice(eye: EyelidOutcome | None) -> tuple[str, tuple]:
     if eye is None or not eye.ok:
         return "Eyelid check not done - please retake it", AMBER
@@ -163,8 +179,9 @@ def unlock_camera(cap):
 def run(args) -> None:
     model = AnemiaModel.load() if args.only != "hr" else None
     cutoff = model.threshold if model is not None else float("nan")
-    cap = cv2.VideoCapture(args.camera)
-    if not cap.isOpened():
+    photo_only = args.only == "eyelid" and args.photo
+    cap = None if photo_only else cv2.VideoCapture(args.camera)
+    if cap is not None and not cap.isOpened():
         raise SystemExit(f"Could not open camera {args.camera}. On macOS, allow camera access for "
                          "Terminal in System Settings > Privacy & Security > Camera.")
     win = "Anemia + heart-rate screener"
@@ -173,12 +190,17 @@ def run(args) -> None:
     eye: EyelidOutcome | None = None
     hr: HRMeasurer | None = None
     message, crops, t_start, locked = "", [], time.monotonic(), False
-    set_res(cap, 640, 480)
-    if state == "eye_intro":
-        set_res(cap, 1280, 720)
+    use_photo = bool(args.photo)         # eyelid step: photo file (True) or webcam (False)
+    if cap is not None:
+        set_res(cap, 640, 480)
+        if state == "eye_intro":
+            set_res(cap, 1280, 720)
     try:
         while True:
-            ok, frame = cap.read()
+            if cap is None:
+                ok, frame = True, np.full((720, 1280, 3), 30, np.uint8)
+            else:
+                ok, frame = cap.read()
             if not ok:
                 print("Camera returned no frame; stopping.")
                 break
@@ -219,6 +241,23 @@ def run(args) -> None:
                     else:
                         message = "Heart rate unclear: Please retry (SPACE), or S to skip."
                         state = "hr_intro"
+            elif state == "eye_intro" and use_photo:
+                text(view, "Step 2 of 2: eyelid photo (from a file)", (20, 40), 0.8)
+                text(view, f"Photo: {args.photo}", (20, 75), 0.6)
+                text(view, "Press SPACE to check it." + ("" if cap is None else "  C = use the webcam instead.")
+                     + "  S = skip", (20, 105), 0.6)
+                if message:
+                    text(view, message, (20, 140), 0.7, AMBER)
+                if key == ord(" "):
+                    out = check_photo_file(args.photo, model)
+                    if out.ok:
+                        eye, message, state = out, "", "eye_confirm"
+                    else:
+                        message = f"Please retake the photo ({out.reason})."
+                elif key == ord("c") and cap is not None:
+                    use_photo, message = False, ""
+                elif key == ord("s"):
+                    eye, state = None, "result"
             elif state == "eye_intro":
                 x0, y0, x1, y1 = guide_box(frame.shape)
                 vx0 = frame.shape[1] - x1                       # box position in the mirrored view
@@ -245,7 +284,8 @@ def run(args) -> None:
                         message, state = f"Please retake ({out.reason}).", "eye_intro"
             elif state == "eye_confirm":
                 view = eye.preview.copy()
-                view = cv2.resize(view, (640, int(640 * view.shape[0] / view.shape[1])))
+                f = 640 / max(view.shape[:2])                    # fit a tall phone photo on screen too
+                view = cv2.resize(view, (round(view.shape[1] * f), round(view.shape[0] * f)))
                 text(view, "Green line = inner eyelid found.", (15, 30), 0.6)
                 text(view, "SPACE = use this photo, R = retake", (15, 60), 0.6)
                 if key == ord(" "):
@@ -256,6 +296,7 @@ def run(args) -> None:
                 view = result_screen(meas, eye, cutoff)
                 if key == ord("r"):
                     meas, eye, message = None, None, ""
+                    use_photo = bool(args.photo)
                     if args.only == "eyelid":
                         state = "eye_intro"
                     else:
@@ -265,7 +306,8 @@ def run(args) -> None:
     finally:
         if hr is not None:
             hr.close()
-        cap.release()
+        if cap is not None:
+            cap.release()
         cv2.destroyAllWindows()
 
 
@@ -287,7 +329,11 @@ def main() -> None:
     ap.add_argument("--camera", type=int, default=0)
     ap.add_argument("--model", default=DEFAULT_MODEL_PATH, help="face_landmarker.task path")
     ap.add_argument("--only", choices=("hr", "eyelid"), help="run just one step")
-    run(ap.parse_args())
+    ap.add_argument("--photo", help="eyelid photo file (JPG/PNG) to use instead of the webcam")
+    args = ap.parse_args()
+    if args.photo and not Path(args.photo).is_file():
+        raise SystemExit(f"Photo file not found: {args.photo}")
+    run(args)
 
 
 if __name__ == "__main__":
