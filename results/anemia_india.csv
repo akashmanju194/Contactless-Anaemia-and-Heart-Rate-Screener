@@ -1,0 +1,3 @@
+pixels,sens_mean,sens_min,sens_max,spec_mean,spec_min,spec_max,auc_mean
+auto (as the app does),90.3,86.4,93.9,21.1,18.5,22.2,0.651
+expert outline (upper bound),89.5,86.4,93.9,32.6,25.9,40.7,0.694

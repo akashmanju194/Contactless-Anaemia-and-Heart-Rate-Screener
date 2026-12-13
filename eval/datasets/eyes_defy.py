@@ -17,12 +17,12 @@ if the region's colours match the photo.
 Photos: Samsung S6 + a magnifying attachment with its own white LED, so
 lighting is standardised (unlike our webcam).
 
-*** RULE: INDIA IS A HELD-OUT TEST SET. ***
-Never use India for training, tuning, feature selection or threshold choice.
-load("india") raises unless held_out_ok=True, which only final-evaluation
-scripts pass, after every modelling choice is frozen. Each such load is
-appended to eval/logs/heldout_access.log so we can count how often the test
-set has been looked at.
+*** RULE (changed 2026-12-13 by the user): INDIA IS NOW TRAINING DATA. ***
+Until 2026-12-13 India was a held-out test set. The user decided to train the
+anemia model on it (SEWA is no longer awaited), tested by person-level
+cross-validation only (eval/anemia_india.py). There is no untouched Indian
+test set any more. load("india") still needs held_out_ok=True so every use is
+deliberate, and each load is still appended to eval/logs/heldout_access.log.
 """
 
 from __future__ import annotations
