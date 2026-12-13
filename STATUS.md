@@ -1,54 +1,48 @@
 # STATUS — contactless anemia + vitals screener
 
-Updated 2026-12-12. Full tables in `results/`; datasets in `data/README_local.md` (local only). **M1 (heart rate) is frozen.**
+Updated 2026-12-13. Full tables in `results/`; datasets in `data/README_local.md` (local only). **M1 (heart rate) is frozen. The complete screening app works end to end (`python -m app.screener`) but has not yet been tried on a live camera.**
+
+## The complete app (2026-12-13)
+
+`python -m app.screener`: 30 s heart rate → eyelid photo → one result screen (heart rate, anemia risk, "Looks fine" / "Please get a blood test", "This is a screening tool, not a diagnosis."). No photo or video is saved (a test checks this).
+
+| check (no live camera) | result |
+|---|---|
+| whole app, driven by a recorded face video + a dataset eye photo | ran start to finish; 72 BPM (true 72.1); eyelid scored; result screen shown |
+| heart rate, "Please retry" unless confidence is high/medium, test half (29 MCD) | numbers shown 62% of the time, **97% of them within 5 BPM** (was 85% when every number was shown); above 105 BPM a wrong number now appears in 6% of attempts (was 44%) |
+| eyelid "Please retake", 95 India photos shrunk to webcam size | too dark: 95/95 rejected; strongly blurred: 95/95 rejected; slightly blurred: 9/95 rejected; sharp: 0/95 rejected |
+
+Weak spot: the app can't tell an eyelid from other red areas by itself (lips, some backgrounds), so it shows a green outline and asks the user to confirm.
 
 ## Track 1 — heart rate: M1 frozen (2026-12-12)
 
 **Live default = `tuned` profile:** POS, 10 s window, skin filter off, whole-face oval as an extra region, and an agreement gate (another region within 5 BPM). `python -m app.live_hr --profile legacy` gives the old settings.
 
-**Data.** All 30 tune/test subjects are **MCD-rPPG** patients (FullHD webcam, one rest and one post-exercise video each). They are split by patient, 15 to tune and 15 to test, balanced by heart rate. UBFC (1 subject) is test only. UCLA has ground truth only, no videos. 2 recordings with broken references are not scored.
+**Data.** 30 MCD-rPPG patients (webcam; one rest and one post-exercise video each), split by patient: 15 to tune, 15 to test. UBFC (1 subject) is test only.
 
-| test half (29 MCD recordings) | useful % | shown % | ≤5 BPM of shown % | meas MAE | per-second coverage % |
-|---|---|---|---|---|---|
-| legacy (old defaults) | 57.3 | 75.8 | 75.6 | 9.6 | 47.0 |
-| **tuned (live default)** | 65.6 | 77.1 | **85.1** | 6.8 | 56.2 |
+| test half (29 MCD recordings) | ≤5 BPM of shown % | shown % | meas MAE |
+|---|---|---|---|
+| legacy (old defaults) | 75.6 | 75.8 | 9.6 |
+| **tuned (live default)** | **85.1** | 77.1 | 6.8 |
+| tuned + "Please retry" unless high/medium confidence (screener app) | **96.9** | 61.8 | 1.7 |
 
-The M1 exit target (≥ 80% of shown measurements within 5 BPM) is met on held-out patients. By true heart rate (tuned):
-- ≤ 90 BPM: 97.5% (15 recordings, 9 patients).
-- 90–105: 72.7% (11, 8).
-- **> 105: 0%** (3 recordings, 2 patients). It still shows a wrong number 44% of the time.
+The M1 target (≥ 80%) is met on held-out patients. ≤ 90 BPM: 97.5%. 90–105: 72.7%. **> 105: 0%**: the pulse is too weak in the face colour, and there are only 3 test recordings. The app now says "Please retry" there almost every time. A PPG reference bug (each beat counted twice in parts of 6 recordings) was found and fixed; re-tuning picked the same setting. Details: `results/hr_tuning.md`.
 
-UBFC: 100%. Tables: `results/hr_tuning.md`, `hr_tuning_tune.md`; pre-tuning baseline (61 videos): `m1_baseline.md`.
+**Next:** a live test with the oximeter (you), and more fast-heart-rate videos.
 
-**Reference fix.** In 6 MCD recordings the PPG reference counted each beat twice in places (a small second bump in the pulse wave), so it jumped to double, e.g. 1259_before at rest: 0.72 s intervals → 0.36 s. Peaks must now be ≥ 30% as prominent as nearby beats. The rule was set on tune-half PPG and applied unchanged everywhere. The tune half's ">105 BPM" group dropped from 8 to 4 recordings, and this explains the 2 references already excluded (they stay excluded). Re-tuning picked the same setting, and the test half came out the same. Round-1 files: `*_round1.*`.
+## Track 2 — anemia from eyelid colour (2026-12-13)
 
-**Why > 105 BPM fails** (tune half only):
-- (a) Not the band-pass (150 BPM passes at gain 0.89), and not mainly the gate: its harmonic bonus favours low rates by only 0.3 dB, while right answers above 105 have 4.6 dB less SNR than at rest. The pulse is weak.
-- (b) Half-rate lock in 25% of seconds. Most wrong answers spread over 50–80 BPM, so there's no single clear cause and no algorithm change.
-- (c) Too few fast videos to judge: 3 test and 4 tune recordings.
+**Your decision (2026-12-13):** train on Eyes-defy India and stop waiting for SEWA. India is no longer an untouched test set. The test is 5-fold cross-validation by person, repeated 10 times, so no one is tested by a model that saw them. The cut-off is set inside each training part to catch ~90% of anemic people.
 
-**After M1 (not started):**
-- Say "retry" instead of a number when the rate may be high and the signal is weak.
-- A live test with the oximeter (you).
-- More fast-heart-rate data (UBFC, UCLA videos).
+| India, 93 people (66 anemic) | finds anemic people | says healthy people are fine | AUC |
+|---|---|---|---|
+| **app model** (automatic eyelid region) | **90%** (86–94) | **21%** (19–22) | 0.65 |
+| same, with experts' hand-drawn outline | 90% (86–94) | 33% (26–41) | 0.69 |
+| flag everyone | 100% | 0% | 0.50 |
 
-## Track 2 — hemoglobin (M2 baseline, colour features)
+**What this means.** The model rarely misses an anemic person, as you asked. But it tells only about 1 in 5 healthy people they're fine, so in practice it flags almost everyone (87%). Eyelid colour alone is a weak signal in this data. The automatic eyelid region matches the experts' outline of the whole inner eyelid well (Dice 0.78). The photos came from a phone with a magnifier and its own light, so webcam results are untested and probably worse. Earlier models trained elsewhere were near chance on India (Ghana → India AUC 0.59).
 
-| train → test | n (anemic) | model | result | baseline |
-|---|---|---|---|---|
-| Ghana, 5-fold by patient | 514 (291) | random forest | AUC 0.80, sens 80%, spec 68% | AUC 0.50 |
-| Ghana → Italy | 120 (23) | logistic reg. | AUC 0.91, sens 83%, spec 91%* | — |
-| Ghana → **India (held-out)** | 93 (66) | logistic reg. | AUC 0.59, sens 27%, spec 78% | — |
-| Italy, 5-fold by patient | 120 (23) | random forest | MAE 1.13 g/dL, r 0.69, sens 64%, spec 93% | mean: MAE 1.62 |
-| Italy → **India (held-out)** | 93 (66) | random forest | MAE 1.71 g/dL, r 0.45, sens 65%, spec 44% | Italy mean: MAE 2.57 |
-
-\*Confounded: Italy #1–31 are an earlier photo batch holding 21 of 23 anemic patients; colour alone tells the batches apart (AUC 0.88).
-
-**Problems.** (1) Models trained elsewhere do poorly on Indian eyes: near chance from Ghana, weak from Italy. (2) The Ghana download has no Hb (labels only) and just 514 distinct photos (page says 710); keeping its rotated copies inflates accuracy to a false 99.9%. (3) Small, unbalanced training data (Italy 19% anemic vs India 71%).
-
-**Rule:** Eyes-defy India is a held-out test set, enforced in the loader and logged. Used once so far.
-
-**Next (M3):** sclera white-reference colour correction to remove camera/lighting shifts. Evaluate with Italy CV within batches, then on India once frozen (2nd logged access).
+**Next:** check the app against real blood tests. Then try a white-of-eye colour reference (M3) and more training data (SEWA).
 
 ## Part C — conjunctiva segmentation (547 images, 2 annotators)
 
@@ -58,7 +52,7 @@ UBFC: 100%. Tables: `results/hr_tuning.md`, `hr_tuning_tune.md`; pre-tuning base
 | a* Otsu threshold vs annotator 1 / 2 | 0.43 / 0.53 | 0.40 / 0.52 | 7 / 12 |
 | whole eyelid box vs annotator 1 | 0.17 | 0.16 | 0 |
 
-**Problems.** The annotators disagree systematically: annotator 2's region is ~1.6× larger and contains annotator 1's. The threshold spills onto pink lid skin and the inner eye corner (predicted area 3.9× too big). **Next:** constrain the region (between the lower lid margin and iris, from face landmarks) and add saturation/brightness limits. Tune on half the images, test on the other half. Overlay figures stay local (`results/figures/`, gitignored).
+The annotators disagree (annotator 2's region is ~1.6× larger). On these close-up images the threshold spills onto pink lid skin. On Eyes-defy India photos the same method (now `tracks/hemoglobin/eyelid.py`) matches the whole inner-eyelid outline better (Dice 0.78).
 
 ## Open items
 - Commit e42126e still has a Claude co-author line; removing it needs a one-time force-push (your call).

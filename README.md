@@ -1,21 +1,51 @@
 # Contactless anemia + vitals screener
 
-Software-only, live-demoable screening prototype. **Not a medical device.**
+Software-only, live-demoable screening prototype. **Not a medical device.
+This is a screening tool, not a diagnosis.**
 
 | Track | Status |
 |---|---|
-| `tracks/heart_rate/`: heart rate from face video (rPPG, POS) | Milestone 1 |
-| `tracks/hemoglobin/`: Hb estimate from lower-eyelid colour, sclera as white reference | Not started |
+| `tracks/heart_rate/`: heart rate from face video (rPPG, POS) | M1 done and frozen |
+| `tracks/hemoglobin/`: anemia risk from inner-eyelid colour | Working first version (weak, see STATUS.md) |
+| `app/screener.py`: one complete screening (heart rate → eyelid → result) | Working; not yet tried on a live camera |
 
-## Setup
+## Quick start: the complete screening app
+
+One-time setup (in Terminal.app on macOS, from this folder):
 
 ```bash
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
-./scripts/get_model.sh          # MediaPipe face_landmarker.task (~3.7 MB) -> models/
+./scripts/get_model.sh            # face-landmark model -> models/
+python -m eval.anemia_india       # trains the anemia model -> models/anemia_model.json
 ```
 
-## Run
+The last line needs the Eyes-defy dataset in `data/eyes_defy/` (not in git; see `data/README_local.md`).
+It takes about 30 seconds.
+
+Run the screening:
+
+```bash
+python -m app.screener
+```
+
+1. **Heart rate (30 s).** Face the camera in steady, even light and keep still. Press **SPACE**.
+   If the reading is unclear the app says **"Please retry"** instead of guessing (SPACE = retry, S = skip).
+2. **Eyelid photo.** Gently pull down your lower eyelid, look up, and bring your eye close so the red
+   inner eyelid fills the white box. Press **SPACE**. If the photo is too dark or blurry the app says
+   **"Please retake"**. Check that the green line surrounds the red inner eyelid, then SPACE to use it
+   (R = retake).
+3. **Result screen:** heart rate, anemia risk, and **"Looks fine"** or **"Please get a blood test"**.
+   R = new screening, Q = quit.
+
+Just one step: `python -m app.screener --only hr` or `--only eyelid`.
+No photo or video is saved to disk.
+The first time, macOS asks for camera permission for Terminal: allow it, then run the app again.
+
+Tests (no camera needed): `python -m tests.test_screener`, `python -m tests.test_pipeline`,
+`python -m tests.test_datasets`.
+
+## Heart-rate-only live view (setup as above)
 
 ```bash
 python -m app.live_hr           # live view
@@ -111,7 +141,11 @@ and use the same folder layout.
 ## Layout
 
 ```
-app/live_hr.py                  live demo + CSV logging
+app/screener.py                 complete screening: heart rate -> eyelid photo -> result
+app/live_hr.py                  heart-rate live view + CSV logging (for oximeter checks)
+tracks/hemoglobin/eyelid.py     find the inner eyelid + photo quality (dark / blurry)
+tracks/hemoglobin/model.py      anemia risk: logistic regression on eyelid colour
+eval/anemia_india.py            train + person-level cross-validation on Eyes-defy India
 tracks/heart_rate/pipeline.py   frame -> ROIs -> estimate; shared by live app and dataset runs
 tracks/heart_rate/profiles.py   named settings: tuned (default), legacy
 tracks/heart_rate/roi.py        landmarks -> ROIs -> mean RGB (optional skin filter, face oval)
