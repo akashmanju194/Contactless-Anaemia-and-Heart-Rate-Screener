@@ -39,6 +39,17 @@ python -m app.screener
    R = new screening, Q = quit.
 
 Just one step: `python -m app.screener --only hr` or `--only eyelid`.
+
+**Using a phone photo instead of the webcam (usually much better).** Take a close-up photo of the
+pulled-down lower eyelid with a phone, in good light, so the red inner eyelid and some of the eye
+white fill most of the picture. Copy it to the computer as JPG or PNG (iPhone: export HEIC as JPG). Then:
+
+```bash
+python -m app.screener --photo eye.jpg                 # heart rate on the webcam, eyelid from the photo
+python -m app.screener --only eyelid --photo eye.jpg   # just check the photo; no camera needed
+```
+
+In step 2, press SPACE to check the photo (C = use the webcam instead). The photo file is only read, never copied.
 No photo or video is saved to disk.
 The first time, macOS asks for camera permission for Terminal: allow it, then run the app again.
 
@@ -145,7 +156,8 @@ app/screener.py                 complete screening: heart rate -> eyelid photo -
 app/live_hr.py                  heart-rate live view + CSV logging (for oximeter checks)
 tracks/hemoglobin/eyelid.py     find the inner eyelid + photo quality (dark / blurry)
 tracks/hemoglobin/model.py      anemia risk: logistic regression on eyelid colour
-eval/anemia_india.py            train + person-level cross-validation on Eyes-defy India
+eval/anemia_india.py            train (India + Italy) + person-level cross-validation on India
+eval/anemia_experiments.py      compare feature versions + ROC curve (results/anemia_roc.png)
 tracks/heart_rate/pipeline.py   frame -> ROIs -> estimate; shared by live app and dataset runs
 tracks/heart_rate/profiles.py   named settings: tuned (default), legacy
 tracks/heart_rate/roi.py        landmarks -> ROIs -> mean RGB (optional skin filter, face oval)
