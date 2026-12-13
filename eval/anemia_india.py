@@ -1,5 +1,7 @@
 """Train and fairly test the anemia model on Eyes-defy India (user decision 2026-12-13:
-India is now training data; SEWA is no longer awaited).
+India is now training data; SEWA is no longer awaited). Since the 2026-12-13
+experiments (eval/anemia_experiments.py) the Italy photos are added as extra
+TRAINING data; every reported number is still measured on India people only.
 
     python -m eval.anemia_india
 
@@ -14,7 +16,9 @@ catch ~90% of anemic people. It is chosen INSIDE each training part (by an inner
 Two ways to get the inner-eyelid pixels:
     auto   our colour method (tracks/hemoglobin/eyelid.py) on the photo, as the app does
     expert the hand-drawn palpebral outline that comes with the dataset (upper bound)
-The app uses "auto", so its model is trained on "auto" features (fixed beforehand).
+The app uses "auto", so its model is trained on "auto" features: 7 eyelid colour features,
+the reddest 5% of eyelid pixels, and eyelid colour relative to the eye white (13 in all).
+The expert row uses the 7 eyelid-only features (the expert cut-out has no eye white).
 
 Writes results/anemia_india.md (+ .csv) and models/anemia_model.json (gitignored).
 """
@@ -26,6 +30,7 @@ from pathlib import Path
 
 import cv2
 import numpy as np
+from sklearn.impute import SimpleImputer
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import roc_auc_score
 from sklearn.model_selection import RepeatedStratifiedKFold, StratifiedKFold
@@ -34,7 +39,7 @@ from sklearn.preprocessing import StandardScaler
 
 from eval.datasets import eyes_defy
 from tracks.hemoglobin import eyelid
-from tracks.hemoglobin.model import FEATURES, AnemiaModel, features
+from tracks.hemoglobin.model import BASE_FEATURES, FEATURES, AnemiaModel, base_features, features
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGET_SENS = 0.90
@@ -42,24 +47,32 @@ REPEATS, FOLDS = 10, 5
 
 
 def new_model():
-    return make_pipeline(StandardScaler(), LogisticRegression(max_iter=2000, class_weight="balanced"))
+    return make_pipeline(SimpleImputer(strategy="median"), StandardScaler(),
+                         LogisticRegression(max_iter=2000, class_weight="balanced"))
 
 
-def pick_threshold(X, y, seed) -> float:
-    """Highest cut-off that still flags >= TARGET_SENS of anemic people, using inner out-of-fold predictions."""
+def fit(X, y, X_extra=None, y_extra=None):
+    if X_extra is not None:
+        X, y = np.vstack([X, X_extra]), np.concatenate([y, y_extra])
+    return new_model().fit(X, y)
+
+
+def pick_threshold(X, y, seed, X_extra=None, y_extra=None) -> float:
+    """Highest cut-off that still flags >= TARGET_SENS of anemic people, using inner out-of-fold
+    predictions on India people (Italy, if given, is always in the training part)."""
     oof = np.zeros(len(y))
     for tr, te in StratifiedKFold(5, shuffle=True, random_state=seed).split(X, y):
-        oof[te] = new_model().fit(X[tr], y[tr]).predict_proba(X[te])[:, 1]
+        oof[te] = fit(X[tr], y[tr], X_extra, y_extra).predict_proba(X[te])[:, 1]
     return float(np.quantile(oof[y == 1], 1 - TARGET_SENS))
 
 
-def cross_validate(X, y):
+def cross_validate(X, y, X_extra=None, y_extra=None):
     rows = []
     for rep in range(REPEATS):
         prob, pred = np.zeros(len(y)), np.zeros(len(y), int)
         for k, (tr, te) in enumerate(StratifiedKFold(FOLDS, shuffle=True, random_state=rep).split(X, y)):
-            thr = pick_threshold(X[tr], y[tr], seed=100 * rep + k)
-            prob[te] = new_model().fit(X[tr], y[tr]).predict_proba(X[te])[:, 1]
+            thr = pick_threshold(X[tr], y[tr], 100 * rep + k, X_extra, y_extra)
+            prob[te] = fit(X[tr], y[tr], X_extra, y_extra).predict_proba(X[te])[:, 1]
             pred[te] = prob[te] >= thr
         rows.append(dict(sens=100 * pred[y == 1].mean(), spec=100 * (1 - pred[y == 0]).mean(),
                          auc=roc_auc_score(y, prob), flagged=100 * pred.mean()))
@@ -90,7 +103,7 @@ def main() -> None:
         quality.append(eyelid.analyse(photo).ok)
         f_auto = features(res.image, res.mask)
         cut, m = r.palpebral_pixels()
-        f_exp = features(cut, m)
+        f_exp = base_features(cut, m)
         if f_auto is None or f_exp is None:
             fails.append(r.subject)
             continue
@@ -110,18 +123,31 @@ def main() -> None:
           f"palpebral+forniceal {np.median(dices_fp):.2f} (median); photos passing the quality check "
           f"{100 * np.mean(quality):.0f}%")
 
-    results = {"auto (as the app does)": cross_validate(X_auto, y),
-               "expert outline (upper bound)": cross_validate(X_exp, y)}
+    italy, _ = eyes_defy.load("italy")
+    X_it, y_it = [], []
+    for r in italy:
+        res = eyelid.analyse(cv2.imread(str(r.photo), cv2.IMREAD_REDUCED_COLOR_4), check_quality=False)
+        f = features(res.image, res.mask)
+        if f is not None:
+            X_it.append(f)
+            y_it.append(r.anemic)
+    X_it, y_it = np.array(X_it), np.array(y_it)
+    print(f"Italy (extra training only): {len(y_it)} people ({y_it.sum()} anemic)")
+    base_idx = list(range(len(BASE_FEATURES)))
+    results = {"auto, 13 features, trained on India + Italy (the app)": cross_validate(X_auto, y, X_it, y_it),
+               "auto, 7 features, India only (previous app model)": cross_validate(X_auto[:, base_idx], y),
+               "expert outline, 7 features, India only (upper bound)": cross_validate(X_exp, y)}
     for k, v in results.items():
         print(f"{k:30s} sens {v['sens'][0]:.1f} ({v['sens'][1]:.0f}-{v['sens'][2]:.0f})  "
               f"spec {v['spec'][0]:.1f} ({v['spec'][1]:.0f}-{v['spec'][2]:.0f})  AUC {v['auc'][0]:.2f}")
 
-    # final model for the app: all India people, auto features, cut-off from out-of-fold predictions
-    thr = pick_threshold(X_auto, y, seed=0)
-    final = new_model().fit(X_auto, y)
-    a = results["auto (as the app does)"]
+    # final model for the app: all India + Italy people, cut-off from India out-of-fold predictions
+    thr = pick_threshold(X_auto, y, 0, X_it, y_it)
+    final = fit(X_auto, y, X_it, y_it)
+    a = results["auto, 13 features, trained on India + Italy (the app)"]
     AnemiaModel.from_sklearn(final, thr, info=dict(
-        trained_on=f"Eyes-defy India, {len(y)} people ({int(y.sum())} anemic), auto inner-eyelid region",
+        trained_on=f"Eyes-defy India {len(y)} people ({int(y.sum())} anemic) + Italy {len(y_it)} "
+                   f"({int(y_it.sum())} anemic), auto inner-eyelid region",
         cv_sensitivity=round(a["sens"][0], 1), cv_specificity=round(a["spec"][0], 1),
         cv_auc=round(a["auc"][0], 2), target_sensitivity=TARGET_SENS)).save()
     print(f"saved models/anemia_model.json (cut-off {thr:.3f})")
@@ -132,8 +158,9 @@ def main() -> None:
         "",
         f"{n} people, {na} anemic (WHO cut-offs by age and sex), one photo each. 5-fold cross-validation by "
         f"person, repeated {REPEATS} times; mean (lowest–highest repeat). Cut-off chosen inside each training "
-        f"part to catch ~{TARGET_SENS:.0%} of anemic people. Model: logistic regression on {len(FEATURES)} "
-        f"colour-ratio features ({', '.join(FEATURES)}).",
+        f"part to catch ~{TARGET_SENS:.0%} of anemic people. Model: logistic regression. Italy photos "
+        f"({len(y_it)} people) are only ever added to the training part; all numbers are on India people. "
+        f"Features: {', '.join(FEATURES)}. Comparison of versions: results/anemia_experiments.md.",
         "",
         "| inner-eyelid pixels from | finds anemic people (sensitivity) | says healthy people are fine (specificity) | % of everyone flagged | AUC |",
         "|---|---|---|---|---|",
@@ -149,7 +176,11 @@ def main() -> None:
               "Caveats: (1) small data (93 people) — expect a few % to change with new data. (2) Photos were taken "
               "with a phone macro attachment and its own LED; the webcam sees a smaller, differently lit eyelid, "
               "so these numbers are an upper bound for the app until it is checked against blood tests. "
-              "(3) India is no longer an untouched test set; there is no independent Indian test set now."]
+              "(3) India is no longer an untouched test set; there is no independent Indian test set now. "
+              "(4) The 13-feature version was picked as the best of 7 versions on these same people, so its "
+              "numbers are slightly optimistic; its AUC gain over the previous model is within noise. "
+              "(5) Italy photos differ from India photos as a batch (a model tells them apart with AUC 0.98), "
+              "so Italy may help or hurt on new Indian data."]
     (ROOT / "results" / "anemia_india.md").write_text("\n".join(lines) + "\n")
     with (ROOT / "results" / "anemia_india.csv").open("w", newline="") as f:
         w = csv.writer(f)

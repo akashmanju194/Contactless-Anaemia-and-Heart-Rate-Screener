@@ -51,3 +51,68 @@ def conjunctiva_features(img_bgr: np.ndarray, mask: np.ndarray) -> np.ndarray | 
     a = lab[:, 1]
     feats += [a.mean(), np.median(a), np.percentile(a, 10), np.percentile(a, 90), lab[:, 0].mean(), lab[:, 2].mean()]
     return np.array(feats, dtype=np.float64)
+
+
+# --- extra features tried on 2026-12-13 (eval/anemia_experiments.py) ---------------------------
+
+def find_sclera(img_bgr: np.ndarray, conj_mask: np.ndarray, near_px: int = 25) -> np.ndarray:
+    """Eye-white pixels in the same photo, used as a white reference for the lighting.
+
+    Sclera = bright (top 20% lightness of the photo outside the eyelid), not very colourful
+    (HSV saturation < 60), not glare (no channel >= 250), close to the inner eyelid (within
+    `near_px`) and above its middle (the eye white sits above a pulled-down lower lid).
+    Returns an empty mask if nothing qualifies."""
+    m8 = conj_mask.astype(np.uint8)
+    if m8.sum() == 0:
+        return np.zeros(conj_mask.shape, bool)
+    lab = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2LAB)
+    hsv = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2HSV)
+    away = ~cv2.dilate(m8, np.ones((9, 9), np.uint8)).astype(bool)
+    near = cv2.dilate(m8, np.ones((2 * near_px + 1,) * 2, np.uint8)).astype(bool)
+    rows = np.nonzero(conj_mask)[0]
+    above = np.arange(img_bgr.shape[0])[:, None] < rows.mean()
+    zone = away & near & above
+    if zone.sum() < 50:
+        return np.zeros(conj_mask.shape, bool)
+    L = lab[..., 0]
+    return zone & (L >= np.percentile(L[zone], 80)) & (hsv[..., 1] < 60) & (img_bgr.max(axis=2) < 250)
+
+
+def _lab(px: np.ndarray) -> np.ndarray:
+    return cv2.cvtColor(px.reshape(-1, 1, 3).astype(np.float32) / 255.0, cv2.COLOR_BGR2LAB).reshape(-1, 3)
+
+
+def top_red_features(img_bgr: np.ndarray, mask: np.ndarray, frac: float = 0.05) -> np.ndarray | None:
+    """Median a* and median R/G of the reddest `frac` of eyelid pixels (by a*): the blood
+    vessels' colour, less affected by pale patches, glare and lid-skin spill."""
+    px = img_bgr[mask]
+    if len(px) < 50:
+        return None
+    a = _lab(px)[:, 1]
+    top = a >= np.quantile(a, 1 - frac)
+    rgb = px[top][:, ::-1].astype(np.float64)
+    return np.array([np.median(a[top]), np.median(rgb[:, 0] / (rgb[:, 1] + 1.0))])
+
+
+def top_red_names() -> list[str]:
+    return ["a_top5_median", "RG_top5_median"]
+
+
+def sclera_relative_features(img_bgr: np.ndarray, mask: np.ndarray, sclera: np.ndarray) -> np.ndarray:
+    """Eyelid colour compared with the eye white in the same photo (lighting changes both):
+    a* and b* differences, R/G ratio divided by the sclera's, and the eyelid's a* after
+    white-balancing each colour channel by the sclera. NaN if no sclera was found."""
+    if sclera.sum() < 30 or mask.sum() < 50:
+        return np.full(4, np.nan)
+    eye, scl = img_bgr[mask].astype(np.float64), img_bgr[sclera].astype(np.float64)
+    le, ls = _lab(eye), _lab(scl)
+    rg_e = np.median(eye[:, 2] / (eye[:, 1] + 1.0))
+    rg_s = np.median(scl[:, 2] / (scl[:, 1] + 1.0))
+    gain = 200.0 / np.maximum(np.median(scl, axis=0), 1.0)       # sclera -> neutral light grey
+    wb = np.clip(eye * gain, 0, 255)
+    return np.array([np.median(le[:, 1]) - np.median(ls[:, 1]), np.median(le[:, 2]) - np.median(ls[:, 2]),
+                     rg_e / rg_s, np.median(_lab(wb)[:, 1])])
+
+
+def sclera_relative_names() -> list[str]:
+    return ["a_minus_sclera", "b_minus_sclera", "RG_over_sclera", "a_white_balanced"]
