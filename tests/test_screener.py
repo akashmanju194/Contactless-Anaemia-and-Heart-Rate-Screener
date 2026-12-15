@@ -152,7 +152,7 @@ def test_unreliable_light_gives_no_score():
     m, good = light_model(), eye_like()[0].astype(np.float32)
     good[60:170] += (12, -3, 0)                                           # slightly bluish eye white, as in training
     cases = {"": (1, 1, 1), "light too yellow": (0.75, 1, 1), "light too green": (0.95, 1.08, 0.95),
-             "too bright": (1, 1, 1.3)}
+             "too bright + light too yellow": (1, 1, 1.3)}
     for expect, gain in cases.items():
         out = check_eyelid([np.clip(good * gain, 0, 255).astype(np.uint8)], m)
         print(f"  BGR gain {gain} -> {out.light or 'light ok'}: {advice(out)[0]}")
