@@ -18,7 +18,11 @@ Updated 2026-12-15. Full tables in `results/`; datasets in `data/README_local.md
 - **New light check:** that photo's colours were far outside the training photos, and the model would have said "Looks fine" with a meaningless score of 0.000. The app now says "Please retake the photo in daylight" instead.
 - Checks: the photo now gives a correct outline, automatically and with a box; training regions and model results unchanged (213/213); ordinary faces wrongly accepted as eyelids fell from 119 to 5 of 120 images (the cut-off was set using these same faces).
 
-Weak spots: a tight crop in yellow light can spill onto lid skin (press B to redraw). Only one real phone photo has been tried, and none in daylight. The user still confirms the green outline.
+**Stricter light check + box tool (2026-12-15, later).** More phone photos showed two faults, now fixed:
+- The light check ignored the eye white, so greenish light could produce a confident "blood test" answer. It now judges the light by the eye white (should be near neutral) and refuses overexposed eyelids. Test: dataset photos re-lit 8 ways (`python -m eval.light_test`). Changed answers that got through fell from 393 (old check) to 43. Limits were set on these same photos.
+- A hand-drawn box was still subject to the "red enough" rule, which refused shadowed (and would refuse pale) eyelids. A box is now trusted.
+
+Weak spots: **photos 1.3x brighter still flipped 29 of the 55 answers that passed the check**, so the model itself is sensitive to exposure. The eye-white feature carries a large weight in an odd direction (a redder eyelid than eye white raises the score), which points to a fragile model. Ordinary phone photos will often be refused: none of four real ones passed, and none was taken in true daylight. A tight crop in yellow light can spill onto lid skin (press B). The user still confirms the green outline.
 
 ## Track 1 — heart rate: M1 frozen (2026-12-12)
 
@@ -58,7 +62,7 @@ What was tried (full table and ROC curve: `results/anemia_experiments.md`; chart
 
 **New: photo upload.** `python -m app.screener --photo eye.jpg` uses a phone photo for the eyelid step (webcam still works; `--only eyelid --photo` needs no camera). Phone close-ups are closer to the training photos than webcam images. Full-size dataset photos run through this path: 30/30 accepted.
 
-**Next:** try phone photos in daylight, then check against real blood tests.
+**Next:** correct the colours using the eye white before scoring (M3) so more phone photos can be used, then check against real blood tests.
 
 ## Part C — conjunctiva segmentation (547 images, 2 annotators)
 

@@ -39,6 +39,7 @@ from sklearn.preprocessing import StandardScaler
 
 from eval.datasets import eyes_defy
 from tracks.hemoglobin import eyelid
+from tracks.hemoglobin.features import eye_white_colour
 from tracks.hemoglobin.model import BASE_FEATURES, FEATURES, AnemiaModel, base_features, features
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -96,6 +97,7 @@ def expert_mask(png: Path, shape) -> np.ndarray | None:
 def main() -> None:
     recs, skipped = eyes_defy.load("india", held_out_ok=True,
                                    purpose="training + person-level CV (user decision 2026-12-13)")
+    whites_in = []                       # eye-white colours, for the app's light check
     X_auto, X_exp, y, dices, dices_fp, fails, quality = [], [], [], [], [], [], []
     for r in recs:
         photo = cv2.imread(str(r.photo), cv2.IMREAD_REDUCED_COLOR_4)
@@ -108,6 +110,7 @@ def main() -> None:
             fails.append(r.subject)
             continue
         X_auto.append(f_auto)
+        whites_in.append(eye_white_colour(res.image, res.mask))
         X_exp.append(f_exp)
         y.append(r.anemic)
         pm = expert_mask(r.palpebral, res.mask.shape)
@@ -125,11 +128,13 @@ def main() -> None:
 
     italy, _ = eyes_defy.load("italy")
     X_it, y_it = [], []
+    whites = list(whites_in)
     for r in italy:
         res = eyelid.analyse(cv2.imread(str(r.photo), cv2.IMREAD_REDUCED_COLOR_4), check_quality=False)
         f = features(res.image, res.mask)
         if f is not None:
             X_it.append(f)
+            whites.append(eye_white_colour(res.image, res.mask))
             y_it.append(r.anemic)
     X_it, y_it = np.array(X_it), np.array(y_it)
     print(f"Italy (extra training only): {len(y_it)} people ({y_it.sum()} anemic)")
@@ -149,7 +154,7 @@ def main() -> None:
         trained_on=f"Eyes-defy India {len(y)} people ({int(y.sum())} anemic) + Italy {len(y_it)} "
                    f"({int(y_it.sum())} anemic), auto inner-eyelid region",
         cv_sensitivity=round(a["sens"][0], 1), cv_specificity=round(a["spec"][0], 1),
-        cv_auc=round(a["auc"][0], 2), target_sensitivity=TARGET_SENS), X=np.vstack([X_auto, X_it])).save()
+        cv_auc=round(a["auc"][0], 2), target_sensitivity=TARGET_SENS), X=np.vstack([X_auto, X_it]), whites=[w for w in whites if w is not None]).save()
     print(f"saved models/anemia_model.json (cut-off {thr:.3f})")
 
     n, na = len(y), int(y.sum())

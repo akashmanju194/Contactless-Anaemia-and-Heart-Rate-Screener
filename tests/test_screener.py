@@ -107,7 +107,6 @@ def test_wide_warm_photo():
         b, g, red = r.image[r.mask].mean(axis=0)
         print(f"  box={box} -> ok={r.ok} {r.reason} region {r.region_frac:.2f}, mean R/G {red / g:.1f}")
         assert r.ok and red / g > 2.5                                    # eyelid (3.8), not skin (1.5)
-    assert not eyelid.analyse(img, box=(2300, 1950, 400, 260)).ok        # the nail
     plain = img.copy()
     plain[1000:1700, 1400:2440] = img[2200:2900, 400:1440]               # cover the eye with skin
     assert not eyelid.analyse(plain).ok
@@ -123,17 +122,43 @@ def test_box_drawer():
     assert d.take() == (100, 80, 100, 70) and d.take() is None
 
 
-def test_unreliable_light_gives_no_score():
-    """Colours far outside the training photos -> 'retake in daylight', never 'Looks fine'."""
+def test_box_trusts_the_user():
+    """A pale, shadowed eyelid is refused automatically but used when the user boxes it."""
+    import cv2
+
+    from tracks.hemoglobin import eyelid
+    img = np.full((750, 1000, 3), (75, 100, 130), np.float32)                    # shadowed skin (BGR)
+    cv2.ellipse(img, (480, 330), (110, 75), 0, 0, 360, (92, 98, 150), -1)        # pale inner eyelid
+    cv2.ellipse(img, (480, 305), (108, 62), 0, 0, 360, (150, 175, 180), -1)      # eye white
+    img = np.clip(img + np.random.default_rng(2).normal(0, 8, img.shape), 0, 255).astype(np.uint8)
+    assert not eyelid.analyse(img).ok
+    r = eyelid.analyse(img, box=(370, 350, 220, 60))
+    b, g, red = r.image[r.mask].mean(axis=0)
+    print(f"  boxed pale lid -> ok={r.ok} {r.reason}, mean R/G {red / g:.2f} (lid 1.53, skin 1.30)")
+    assert r.ok and red / g > 1.42
+    assert eyelid.analyse((img * 0.3).astype(np.uint8), box=(370, 350, 220, 60)).reason == "too dark"
+
+
+def light_model():
+    """Dummy model whose light limits are the real training ones (feature ranges left wide open)."""
     m = dummy_model()
     m.lo, m.hi = np.full(len(FEATURES), -1000.0), np.full(len(FEATURES), 1000.0)
-    assert check_eyelid(eye_like(), m).probability is not None
-    m.lo[FEATURES.index("b_mean")], m.hi[FEATURES.index("b_mean")] = -40, -30
-    out = check_eyelid(eye_like(), m)
-    print(f"  {out.light} -> {advice(out)[0]}")
-    assert out.ok and out.probability is None and out.light == "light too yellow"
-    assert "retake" in advice(out)[0]
-    result_screen(None, out, 0.5)
+    m.white = np.array([[0.8, 17.6], [-15.5, 3.7]])
+    return m
+
+
+def test_unreliable_light_gives_no_score():
+    """Tinted or overexposed photos -> "retake", never a blood-test or "Looks fine" answer."""
+    m, good = light_model(), eye_like()[0].astype(np.float32)
+    good[60:170] += (12, -3, 0)                                           # slightly bluish eye white, as in training
+    cases = {"": (1, 1, 1), "light too yellow": (0.75, 1, 1), "light too green": (0.95, 1.08, 0.95),
+             "too bright": (1, 1, 1.3)}
+    for expect, gain in cases.items():
+        out = check_eyelid([np.clip(good * gain, 0, 255).astype(np.uint8)], m)
+        print(f"  BGR gain {gain} -> {out.light or 'light ok'}: {advice(out)[0]}")
+        assert out.ok and out.light == expect
+        assert (out.probability is None) == bool(expect) and ("retake" in advice(out)[0]) == bool(expect)
+        result_screen(None, out, 0.5)
 
 
 def test_advice_and_result_screen():

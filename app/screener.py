@@ -113,7 +113,7 @@ def check_eyelid(crops: list[np.ndarray], model: AnemiaModel, box=None) -> Eyeli
     x = features(best.image, best.mask)
     if x is None:
         return EyelidOutcome(False, eyelid.NOT_FOUND, source=source)
-    light = model.colour_problem(x)
+    light = model.colour_problem(x, best.image, best.mask)
     p = None if light else model.probability(x)
     prev = cv2.resize(best.image, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
     big = cv2.resize(best.mask.astype(np.uint8), None, fx=2, fy=2, interpolation=cv2.INTER_NEAREST)
@@ -130,11 +130,18 @@ def check_photo_file(path: str, model: AnemiaModel) -> EyelidOutcome:
     return check_eyelid([img], model)
 
 
+def retake_tip(light: str) -> str:
+    """What to change, from the problem(s) named by AnemiaModel.colour_problem."""
+    tips = ["in daylight" if "light" in light else "", "with the eye white in view" if "eye white" in light else "",
+            "less bright" if "bright" in light else ""]
+    return ", ".join(t for t in tips if t)
+
+
 def advice(eye: EyelidOutcome | None) -> tuple[str, tuple]:
     if eye is None or not eye.ok:
         return "Eyelid check not done - please retake it", AMBER
     if eye.light:
-        return "Please retake the photo in daylight", AMBER
+        return f"Please retake {retake_tip(eye.light)}", AMBER
     return ("Please get a blood test", RED) if eye.at_risk else ("Looks fine", GREEN)
 
 
@@ -160,7 +167,7 @@ def result_screen(m: Measurement | None, eye: EyelidOutcome | None, cutoff: floa
     text(img, "Anemia risk:", (30, 180), 0.8, box=False)
     if eye is not None and eye.ok and eye.light:
         text(img, "unclear", (260, 180), 0.9, AMBER, box=False)
-        text(img, f"({eye.light}: colour not reliable)", (420, 180), 0.6, GREY, 1, box=False)
+        text(img, f"({eye.light})", (420, 180), 0.6, GREY, 1, box=False)
     elif eye is not None and eye.ok:
         text(img, "HIGHER" if eye.at_risk else "LOW", (260, 180), 0.9, RED if eye.at_risk else GREEN, box=False)
         text(img, f"(score {eye.probability:.2f}, cut-off {cutoff:.2f})", (420, 180), 0.6, GREY, 1, box=False)
@@ -364,7 +371,7 @@ def run(args) -> None:
                 text(view, "Green line = inner eyelid found.", (15, 30), 0.6)
                 text(view, "SPACE = use this photo, R = retake, B = draw a box", (15, 60), 0.6)
                 if eye.light:
-                    text(view, f"{eye.light.capitalize()}: no anemia estimate. Retake in daylight.", (15, 90), 0.6, AMBER)
+                    text(view, f"{eye.light.capitalize()}: no anemia estimate. Retake {retake_tip(eye.light)}.", (15, 90), 0.6, AMBER)
                 if key == ord(" "):
                     eye.preview = eye.source = None               # drop the photo
                     state = "result"

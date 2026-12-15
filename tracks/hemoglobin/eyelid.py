@@ -38,6 +38,7 @@ NOT_FOUND = "inner eyelid not found"
 MIN_RED_INDEX = 15.0             # region's mean red index (a* - b*/2); below = it is skin, not eyelid.
                                  # 213 Eyes-defy close-ups: lowest 17.7; warm-lit skin: about 2-6,
                                  # red patches on 60 ordinary faces: nearly all below 14.
+MIN_BOX_FILL = 0.15              # hand-drawn box: the eyelid found must fill at least this much of it
 LOCATE_SIZE = 800                # wider photos: the eyelid is searched for on a copy this big
 MIN_RED_CONTRAST = 6.0           # region's mean a* minus the rest's (8-bit a*); below = no clear eyelid
 
@@ -179,12 +180,23 @@ def find_in_crop(img_bgr: np.ndarray, box=None) -> np.ndarray:
     _, r = red_index(img_bgr)
     g = np.clip(100 + 2 * r, 0, 255).astype(np.uint8)
     m = (g > _three_class_cutoff(g)).astype(np.uint8)
-    if box is not None:
-        x, y, w, h = box
+    if box is None:
+        return _largest_filled_blob(m)
+    # The user says the eyelid is in here, so trust that. A pale or shadowed eyelid may fail the split above:
+    # then split the box itself into redder / less red, and last of all take the whole box.
+    x, y, w, h = box
+    x0, y0, x1, y1 = max(0, x), max(0, y), min(m.shape[1], x + w), min(m.shape[0], y + h)
+    sub = g[y0:y1, x0:x1]
+    if sub.size == 0:
+        return np.zeros(m.shape, bool)
+    t, _ = cv2.threshold(sub, 0, 1, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    for part in (m[y0:y1, x0:x1], (sub > t).astype(np.uint8), np.ones_like(sub)):
         inside = np.zeros_like(m)
-        inside[max(0, y):max(0, y + h), max(0, x):max(0, x + w)] = 1
-        m &= inside
-    return _largest_filled_blob(m)
+        inside[y0:y1, x0:x1] = part
+        blob = _largest_filled_blob(inside)
+        if blob.sum() >= MIN_BOX_FILL * sub.size:
+            return blob
+    return blob
 
 
 def analyse(img_bgr: np.ndarray, check_quality: bool = True, box=None) -> EyelidResult:
@@ -248,6 +260,8 @@ def _analyse_crop(crop, box) -> EyelidResult:
         reason = "too dark"
     elif sharpness < MIN_SHARPNESS:
         reason = "blurry"
+    elif box is not None:                # the user marked it: no redness rules (they would refuse pale eyelids)
+        reason = "" if mask.sum() >= 50 else "box too small"
     else:
         r = red_index(img)[1]
         if (not MIN_REGION_FRAC <= frac <= MAX_REGION_FRAC or _contrast(r, mask) < MIN_RED_CONTRAST

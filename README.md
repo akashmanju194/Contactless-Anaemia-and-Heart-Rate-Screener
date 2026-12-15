@@ -53,8 +53,9 @@ In step 2, press SPACE to check the photo (C = use the webcam instead). The phot
 
 - The photo can show half the face; the app looks for the eyelid itself. If it can't find it, **drag a box around
   the red inner eyelid with the mouse**. If the green line is in the wrong place, press **B** to draw a box.
-- **Use daylight or a white light.** In yellow room light the app says "Please retake the photo in daylight" and
-  gives no anemia result, because the colours are too different from the photos the model learned from.
+- **Use daylight or a white light, no flash, and keep some eye white in view.** If the light is yellow or green, or
+  the eyelid is overexposed, the app asks for a retake and gives no anemia result, because the colours are too
+  different from the photos the model learned from. It judges the light by the colour of the eye white.
 No photo or video is saved to disk.
 The first time, macOS asks for camera permission for Terminal: allow it, then run the app again.
 
@@ -162,6 +163,7 @@ app/live_hr.py                  heart-rate live view + CSV logging (for oximeter
 tracks/hemoglobin/eyelid.py     find the inner eyelid + photo quality (dark / blurry)
 tracks/hemoglobin/model.py      anemia risk: logistic regression on eyelid colour
 eval/anemia_india.py            train (India + Italy) + person-level cross-validation on India
+eval/light_test.py              re-light dataset photos: does the light check stop wrong answers?
 eval/anemia_experiments.py      compare feature versions + ROC curve (results/anemia_roc.png)
 tracks/heart_rate/pipeline.py   frame -> ROIs -> estimate; shared by live app and dataset runs
 tracks/heart_rate/profiles.py   named settings: tuned (default), legacy

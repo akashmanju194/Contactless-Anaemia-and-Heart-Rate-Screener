@@ -116,3 +116,29 @@ def sclera_relative_features(img_bgr: np.ndarray, mask: np.ndarray, sclera: np.n
 
 def sclera_relative_names() -> list[str]:
     return ["a_minus_sclera", "b_minus_sclera", "RG_over_sclera", "a_white_balanced"]
+
+
+# --- light checks (2026-12-15): is the photo's light like the training photos'? ----------------
+
+def eye_white_colour(img_bgr: np.ndarray, conj_mask: np.ndarray, near_px: int = 25) -> tuple[float, float] | None:
+    """Median CIELAB (a*, b*) of the eye white just above the inner eyelid: it should be near neutral, so it
+    shows the colour of the light. Takes the brightest 20% there, without find_sclera's "not colourful"
+    rule, which would skip exactly the strongly tinted eye whites. None if there is none to look at."""
+    m8 = conj_mask.astype(np.uint8)
+    if m8.sum() == 0:
+        return None
+    L, a, _ = cv2.split(cv2.cvtColor(img_bgr.astype(np.float32) / 255.0, cv2.COLOR_BGR2LAB))
+    rows = np.nonzero(conj_mask)[0]
+    zone = (cv2.dilate(m8, np.ones((2 * near_px + 1,) * 2, np.uint8)).astype(bool)
+            & ~cv2.dilate(m8, np.ones((9, 9), np.uint8)).astype(bool)
+            & (np.arange(img_bgr.shape[0])[:, None] < rows.mean()) & (img_bgr.max(axis=2) < 250))
+    zone &= a < np.median(a[conj_mask]) - 5                          # clearly less red than the eyelid
+    if zone.sum() < 50:
+        return None
+    px = _lab(img_bgr[zone & (L >= np.percentile(L[zone], 80))])
+    return float(np.median(px[:, 1])), float(np.median(px[:, 2]))
+
+
+def red_maxed_out(img_bgr: np.ndarray, mask: np.ndarray) -> float:
+    """Share of eyelid pixels whose red is at the camera's maximum: their true colour is lost."""
+    return float((img_bgr[mask][:, 2] >= 250).mean()) if mask.any() else 0.0
