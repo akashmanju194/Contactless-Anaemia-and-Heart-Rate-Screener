@@ -9,6 +9,9 @@ Finding the region (classical, no learned model):
        area near a pulled-down lid; skin, the eye white, iris and lashes are less red.
     3. Otsu's method splits the a* values into "red" and "not red".
     4. Clean up (open/close), keep the largest red blob, fill small holes (glare).
+Wider photos (half a face, warm room light): step 3 marks warm-lit skin as "red" too, so
+the eyelid is first located by a warm-light-proof measure (`red_index`) plus the eye white
+above it, then cropped from the full-size photo. If that fails the user can draw a box.
 Known weakness (Part C check): it can spill onto pink lid skin, so the region
 is usually larger than an expert would draw.
 
@@ -31,7 +34,30 @@ MIN_SHARPNESS = 2.0              # variance of the Laplacian after a light (sigm
                                  # noise sd 0-6: sharp p10 3.6-4.2, blurred (sigma 3 px) p90 1.3-1.8.
 MIN_REGION_FRAC = 0.02           # red region must cover 2-60% of the photo
 MAX_REGION_FRAC = 0.60
+NOT_FOUND = "inner eyelid not found"
+MIN_RED_INDEX = 15.0             # region's mean red index (a* - b*/2); below = it is skin, not eyelid.
+                                 # 213 Eyes-defy close-ups: lowest 17.7; warm-lit skin: about 2-6,
+                                 # red patches on 60 ordinary faces: nearly all below 14.
+LOCATE_SIZE = 800                # wider photos: the eyelid is searched for on a copy this big
 MIN_RED_CONTRAST = 6.0           # region's mean a* minus the rest's (8-bit a*); below = no clear eyelid
+
+
+def read_photo(path) -> np.ndarray | None:
+    """Read a photo file as sRGB, full size, rotated upright; None if unreadable. iPhones store photos in the
+    wider "Display P3" colour space, which OpenCV ignores (reds then read too weak), so convert those."""
+    img = cv2.imread(str(path))
+    if img is None:
+        return None
+    with open(path, "rb") as f:
+        head = f.read(200_000)
+    if b"ICC_PROFILE" not in head or not (b"Display P3" in head or "Display P3".encode("utf-16-be") in head):
+        return img
+    v = np.arange(256) / 255.0                                       # same tone curve in both spaces
+    to_linear = np.where(v <= 0.04045, v / 12.92, ((v + 0.055) / 1.055) ** 2.4).astype(np.float32)
+    p3_to_srgb = np.array([[1.2249, -0.2247, 0.0], [-0.0420, 1.0419, 0.0], [-0.0197, -0.0786, 1.0979]], np.float32)
+    lin = np.clip(cv2.transform(to_linear[img[..., ::-1]], p3_to_srgb), 0, 1)
+    out = np.where(lin <= 0.0031308, lin * 12.92, 1.055 * lin ** (1 / 2.4) - 0.055)
+    return np.clip(out[..., ::-1] * 255 + 0.5, 0, 255).astype(np.uint8)
 
 
 def to_work_size(img_bgr: np.ndarray) -> np.ndarray:
@@ -45,12 +71,16 @@ def find_conjunctiva(img_bgr: np.ndarray) -> np.ndarray:
     """Boolean mask (same size as `img_bgr`, which should be at WORK_WIDTH) of the reddest blob."""
     a = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2LAB)[..., 1]
     _, m = cv2.threshold(a, 0, 1, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    return _largest_filled_blob(m)
+
+
+def _largest_filled_blob(m: np.ndarray) -> np.ndarray:
     k = max(3, WORK_WIDTH // 100) | 1
     m = cv2.morphologyEx(m, cv2.MORPH_OPEN, np.ones((k, k), np.uint8))
     m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, np.ones((2 * k + 1, 2 * k + 1), np.uint8))
     n, lab, stats, _ = cv2.connectedComponentsWithStats(m, connectivity=8)
     if n <= 1:
-        return np.zeros(a.shape, bool)
+        return np.zeros(m.shape, bool)
     blob = (lab == 1 + np.argmax(stats[1:, cv2.CC_STAT_AREA])).astype(np.uint8)
     # fill holes: anything not reachable from outside the blob
     inv = (1 - blob).astype(np.uint8)
@@ -72,25 +102,155 @@ class EyelidResult:
     red_contrast: float
 
 
-def analyse(img_bgr: np.ndarray, check_quality: bool = True) -> EyelidResult:
-    img = to_work_size(img_bgr)
+def red_index(img_bgr: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """(lightness 0-100, a* - b*/2). Warm light adds red AND yellow, so warm-lit skin has a high a*
+    but a low red index; the inner eyelid is high in both. Used only to FIND the eyelid: the
+    model's colour features are always measured on the photo's own, uncorrected colours."""
+    lab = cv2.cvtColor(img_bgr.astype(np.float32) / 255.0, cv2.COLOR_BGR2LAB)
+    return lab[..., 0], cv2.GaussianBlur(lab[..., 1] - 0.5 * lab[..., 2], (0, 0), 1.5)
+
+
+def locate_eyelid(img_bgr: np.ndarray) -> tuple[int, int, int, int] | None:
+    """Find a pulled-down lower eyelid anywhere in a wider photo (half a face, a hand, a room...).
+
+    No face landmarks: looks for a wide blob that is much redder than the rest of the photo AND has
+    eye white directly above it, which nails, lips, ears and blemishes do not. Searches a copy at
+    most LOCATE_SIZE pixels across; returns (x, y, w, h) in the ORIGINAL photo's pixels."""
+    H, W = img_bgr.shape[:2]
+    s = min(1.0, LOCATE_SIZE / max(H, W))
+    d = cv2.resize(img_bgr, None, fx=s, fy=s, interpolation=cv2.INTER_AREA) if s < 1 else img_bgr
+    L, r = red_index(d)
+    h, w = r.shape
+    med = float(np.median(r))
+    found = []                                                       # (score, x, y, w, h)
+    for step in range(6, 26, 2):                                     # several cut-offs: pale to vivid eyelids
+        m = cv2.morphologyEx((r > med + step).astype(np.uint8), cv2.MORPH_CLOSE, np.ones((7, 7), np.uint8))
+        n, lab, stats, _ = cv2.connectedComponentsWithStats(m)
+        for i in range(1, n):
+            x, y, bw, bh, area = (int(v) for v in stats[i])
+            if area < 3e-4 * h * w or bw < 0.04 * w or bw < 1.2 * bh:
+                continue
+            blob = lab[y:y + bh, x:x + bw] == i
+            y0 = max(0, y - int(0.6 * bw))
+            around = np.ones((y + bh - y0, bw), bool)
+            around[y - y0:] &= ~blob
+            white = (r[y0:y + bh, x:x + bw] < med - 5) & (L[y0:y + bh, x:x + bw] > 55)
+            if around.sum() < 50 or white[around].mean() < 0.15:
+                continue
+            contrast = float(r[y:y + bh, x:x + bw][blob].mean()) - med
+            found.append((contrast * min(float(white[around].mean()), 0.5) * (bw / w) ** 0.5, x, y, bw, bh))
+    if not found:
+        return None
+    _, x, y, bw, bh = max(found)
+    # the best cut-off often keeps only the reddest part: widen to the largest passing blob around it
+    cx, cy = x + bw / 2, y + bh / 2
+    _, x, y, bw, bh = max((f for f in found if f[1] <= cx <= f[1] + f[3] and f[2] <= cy <= f[2] + f[4]),
+                          key=lambda f: f[3])
+    return round(x / s), round(y / s), round(bw / s), round(bh / s)
+
+
+def crop_around(img_bgr: np.ndarray, box) -> tuple[np.ndarray, tuple[int, int, int, int]]:
+    """Full-resolution 4:3 crop framed like the training photos (eyelid across most of the width, eye
+    white above it). Also returns `box` in the crop's own pixels."""
+    H, W = img_bgr.shape[:2]
+    x, y, bw, bh = box
+    cw = 1.4 * max(bw, 1.6 * bh)
+    ch = 0.75 * cw
+    cx, cy = x + bw / 2, y + bh / 2
+    x0, x1 = max(0, round(cx - cw / 2)), min(W, round(cx + cw / 2))
+    y0, y1 = max(0, round(cy - 0.62 * ch)), min(H, round(cy + 0.38 * ch))
+    return img_bgr[y0:y1, x0:x1], (x - x0, y - y0, bw, bh)
+
+
+def _three_class_cutoff(g: np.ndarray) -> int:
+    """Upper cut-off of a 3-class Otsu split (eye white+iris / skin / inner eyelid) of an 8-bit image."""
+    p = np.bincount(g.ravel(), minlength=256) / g.size
+    w, mu = np.cumsum(p), np.cumsum(p * np.arange(256))
+    i, j = np.triu_indices(255, 1)                                   # i < j: the two cut-offs
+    score = np.zeros(len(i))
+    for wk, mk in ((w[i], mu[i]), (w[j] - w[i], mu[j] - mu[i]), (1 - w[j], mu[-1] - mu[j])):
+        score += np.where(wk > 1e-6, mk ** 2 / np.maximum(wk, 1e-6), 0)
+    return int(j[np.argmax(score)])
+
+
+def find_in_crop(img_bgr: np.ndarray, box=None) -> np.ndarray:
+    """Like find_conjunctiva, for a crop of a wider photo: uses the red index (skin is in view and may be
+    warm-lit) and, if given, keeps only pixels inside `box` (x, y, w, h)."""
+    _, r = red_index(img_bgr)
+    g = np.clip(100 + 2 * r, 0, 255).astype(np.uint8)
+    m = (g > _three_class_cutoff(g)).astype(np.uint8)
+    if box is not None:
+        x, y, w, h = box
+        inside = np.zeros_like(m)
+        inside[max(0, y):max(0, y + h), max(0, x):max(0, x + w)] = 1
+        m &= inside
+    return _largest_filled_blob(m)
+
+
+def analyse(img_bgr: np.ndarray, check_quality: bool = True, box=None) -> EyelidResult:
+    """Find the inner eyelid and check the photo.
+
+    Close-up (eyelid fills the photo, like the training photos): the whole photo is used.
+    Wider photo: the eyelid is located first and the same steps run on a crop around it.
+    `box` (x, y, w, h in photo pixels): drawn by the user; only looks inside it."""
+    if box is not None:
+        crop, b = crop_around(img_bgr, box)
+        return _analyse_crop(crop, b)
+    res = _analyse_whole(img_bgr, check_quality)
+    if not check_quality or res.ok or res.reason != NOT_FOUND:
+        return res
+    found = locate_eyelid(img_bgr)
+    if found is None:
+        return res
+    crop, _ = crop_around(img_bgr, found)
+    return _analyse_crop(crop, None)
+
+
+def _measure(img):
     lab = cv2.cvtColor(img, cv2.COLOR_BGR2LAB)
     gray = cv2.GaussianBlur(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY).astype(np.float32), (0, 0), 1.0)
-    brightness = float(lab[..., 0].mean())
-    sharpness = float(cv2.Laplacian(gray, cv2.CV_32F).var())
+    return lab[..., 1].astype(np.float64), float(lab[..., 0].mean()), float(cv2.Laplacian(gray, cv2.CV_32F).var())
+
+
+def _contrast(v, mask) -> float:
+    return float(v[mask].mean() - v[~mask].mean()) if mask.any() and (~mask).any() else 0.0
+
+
+def _analyse_whole(img_bgr, check_quality: bool) -> EyelidResult:
+    img = to_work_size(img_bgr)
+    a, brightness, sharpness = _measure(img)
     mask = find_conjunctiva(img)
-    frac = float(mask.mean())
-    a = lab[..., 1].astype(np.float64)
-    contrast = float(a[mask].mean() - a[~mask].mean()) if mask.any() and (~mask).any() else 0.0
+    frac, contrast = float(mask.mean()), _contrast(a, mask)
     reason = ""
     if check_quality:
         if brightness < MIN_BRIGHTNESS:
             reason = "too dark"
         elif sharpness < MIN_SHARPNESS:
             reason = "blurry"
-        elif not MIN_REGION_FRAC <= frac <= MAX_REGION_FRAC or contrast < MIN_RED_CONTRAST:
-            reason = "inner eyelid not found"
+        elif (not MIN_REGION_FRAC <= frac <= MAX_REGION_FRAC or contrast < MIN_RED_CONTRAST
+              or red_index(img)[1][mask].mean() < MIN_RED_INDEX):
+            reason = NOT_FOUND
     elif not mask.any():
-        reason = "inner eyelid not found"
-    return EyelidResult(ok=not reason, reason=reason, mask=mask, image=img, brightness=brightness,
-                        sharpness=sharpness, region_frac=frac, red_contrast=contrast)
+        reason = NOT_FOUND
+    return EyelidResult(not reason, reason, mask, img, brightness, sharpness, frac, contrast)
+
+
+def _analyse_crop(crop, box) -> EyelidResult:
+    img = to_work_size(crop)             # averages the full-resolution pixels: colours are kept
+    if box is not None:
+        f = img.shape[1] / crop.shape[1]
+        box = tuple(round(v * f) for v in box)
+    a, brightness, sharpness = _measure(img)
+    mask = find_in_crop(img, box)
+    frac, contrast = float(mask.mean()), _contrast(a, mask)
+    reason = ""
+    if brightness < MIN_BRIGHTNESS:
+        reason = "too dark"
+    elif sharpness < MIN_SHARPNESS:
+        reason = "blurry"
+    else:
+        r = red_index(img)[1]
+        if (not MIN_REGION_FRAC <= frac <= MAX_REGION_FRAC or _contrast(r, mask) < MIN_RED_CONTRAST
+                or r[mask].mean() < MIN_RED_INDEX):
+            reason = NOT_FOUND
+    return EyelidResult(not reason, reason, mask, img, brightness, sharpness, frac, contrast)

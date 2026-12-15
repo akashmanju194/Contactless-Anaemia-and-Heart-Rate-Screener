@@ -50,6 +50,11 @@ python -m app.screener --only eyelid --photo eye.jpg   # just check the photo; n
 ```
 
 In step 2, press SPACE to check the photo (C = use the webcam instead). The photo file is only read, never copied.
+
+- The photo can show half the face; the app looks for the eyelid itself. If it can't find it, **drag a box around
+  the red inner eyelid with the mouse**. If the green line is in the wrong place, press **B** to draw a box.
+- **Use daylight or a white light.** In yellow room light the app says "Please retake the photo in daylight" and
+  gives no anemia result, because the colours are too different from the photos the model learned from.
 No photo or video is saved to disk.
 The first time, macOS asks for camera permission for Terminal: allow it, then run the app again.
 

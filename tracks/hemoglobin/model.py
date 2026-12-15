@@ -28,6 +28,7 @@ from .features import (conjunctiva_features, feature_names, find_sclera, sclera_
 MODEL_PATH = Path(__file__).resolve().parents[2] / "models" / "anemia_model.json"
 BASE_FEATURES = ["RG_mean", "RG_median", "a_mean", "a_median", "a_p10", "a_p90", "b_mean"]
 FEATURES = BASE_FEATURES + top_red_names() + sclera_relative_names()
+RANGE_MARGIN = 0.25              # allowed overshoot beyond the training range, as a share of that range
 _IDX = [feature_names().index(f) for f in BASE_FEATURES]
 
 
@@ -56,6 +57,19 @@ class AnemiaModel:
     threshold: float              # probability at or above which we say "may be anemic"
     info: dict
     fill: np.ndarray | None = None  # training medians, used for missing (NaN) features
+    lo: np.ndarray | None = None    # lowest / highest value of each feature in the training photos
+    hi: np.ndarray | None = None
+
+    def colour_problem(self, x: np.ndarray) -> str:
+        """"" if the photo's eyelid colours are like the training photos', else what is wrong. Far outside
+        them the score is a wild guess (warm light alone can push it to 0 = "healthy"), so show none."""
+        if self.lo is None:
+            return ""
+        x, margin = np.asarray(x, float), RANGE_MARGIN * (self.hi - self.lo)
+        over, under = x > self.hi + margin, x < self.lo - margin        # missing (NaN) counts as neither
+        if over[FEATURES.index("b_mean")]:
+            return "light too yellow"
+        return "unusual light or colours" if (over | under).any() else ""
 
     def probability(self, x: np.ndarray) -> float:
         x = np.asarray(x, float)
@@ -68,6 +82,8 @@ class AnemiaModel:
         path.write_text(json.dumps(dict(features=FEATURES, mean=self.mean.tolist(), scale=self.scale.tolist(),
                                         coef=self.coef.tolist(), intercept=self.intercept,
                                         fill=None if self.fill is None else self.fill.tolist(),
+                                        lo=None if self.lo is None else self.lo.tolist(),
+                                        hi=None if self.hi is None else self.hi.tolist(),
                                         threshold=self.threshold, info=self.info), indent=1))
 
     @classmethod
@@ -77,14 +93,17 @@ class AnemiaModel:
         d = json.loads(path.read_text())
         if d["features"] != FEATURES:
             raise ValueError("model was trained on different features; retrain: python -m eval.anemia_india")
-        fill = d.get("fill")
+        fill, lo, hi = (None if d.get(k) is None else np.array(d[k]) for k in ("fill", "lo", "hi"))
+        if lo is None:
+            raise ValueError("the saved model has no colour ranges; retrain: python -m eval.anemia_india")
         return cls(np.array(d["mean"]), np.array(d["scale"]), np.array(d["coef"]), float(d["intercept"]),
-                   float(d["threshold"]), d.get("info", {}), None if fill is None else np.array(fill))
+                   float(d["threshold"]), d.get("info", {}), fill, lo, hi)
 
     @classmethod
-    def from_sklearn(cls, pipe, threshold: float, info: dict) -> "AnemiaModel":
+    def from_sklearn(cls, pipe, threshold: float, info: dict, X=None) -> "AnemiaModel":
         """pipe = make_pipeline([SimpleImputer(median),] StandardScaler(), LogisticRegression())."""
         imp = pipe[0] if len(pipe) == 3 else None
         sc, lr = pipe[-2], pipe[-1]
         return cls(sc.mean_.copy(), sc.scale_.copy(), lr.coef_[0].copy(), float(lr.intercept_[0]), threshold, info,
-                   None if imp is None else imp.statistics_.copy())
+                   None if imp is None else imp.statistics_.copy(),
+                   None if X is None else np.nanmin(X, axis=0), None if X is None else np.nanmax(X, axis=0))

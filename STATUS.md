@@ -1,6 +1,6 @@
 # STATUS — contactless anemia + vitals screener
 
-Updated 2026-12-13. Full tables in `results/`; datasets in `data/README_local.md` (local only). **M1 (heart rate) is frozen. The complete screening app works end to end (`python -m app.screener`, or `--photo eye.jpg` for a phone photo) but has not yet been tried on a live camera.**
+Updated 2026-12-15. Full tables in `results/`; datasets in `data/README_local.md` (local only). **M1 (heart rate) is frozen. The complete screening app works end to end (`python -m app.screener`, or `--photo eye.jpg` for a phone photo) but has not yet been tried on a live camera.**
 
 ## The complete app (2026-12-13)
 
@@ -12,7 +12,13 @@ Updated 2026-12-13. Full tables in `results/`; datasets in `data/README_local.md
 | heart rate, "Please retry" unless confidence is high/medium, test half (29 MCD) | numbers shown 62% of the time, **97% of them within 5 BPM** (was 85% when every number was shown); above 105 BPM a wrong number now appears in 6% of attempts (was 44%) |
 | eyelid "Please retake", 95 India photos shrunk to webcam size | too dark: 95/95 rejected; strongly blurred: 95/95 rejected; slightly blurred: 9/95 rejected; sharp: 0/95 rejected |
 
-Weak spot: the app can't tell an eyelid from other red areas (lips, backgrounds), so the user confirms a green outline.
+**Real phone photos (2026-12-15).** The first real one (half a face, yellow room light) failed with "inner eyelid not found": the colour split marked all the warm-lit skin as red (74% of the photo). Fixed:
+- The app now finds the eyelid by a redness measure that ignores yellow light, plus the eye white above it, and crops from the full-size photo. No face landmarks. If that fails, the user drags a box around it.
+- iPhone "Display P3" colours are converted correctly.
+- **New light check:** that photo's colours were far outside the training photos, and the model would have said "Looks fine" with a meaningless score of 0.000. The app now says "Please retake the photo in daylight" instead.
+- Checks: the photo now gives a correct outline, automatically and with a box; training regions and model results unchanged (213/213); ordinary faces wrongly accepted as eyelids fell from 119 to 5 of 120 images (the cut-off was set using these same faces).
+
+Weak spots: a tight crop in yellow light can spill onto lid skin (press B to redraw). Only one real phone photo has been tried, and none in daylight. The user still confirms the green outline.
 
 ## Track 1 — heart rate: M1 frozen (2026-12-12)
 
@@ -52,7 +58,7 @@ What was tried (full table and ROC curve: `results/anemia_experiments.md`; chart
 
 **New: photo upload.** `python -m app.screener --photo eye.jpg` uses a phone photo for the eyelid step (webcam still works; `--only eyelid --photo` needs no camera). Phone close-ups are closer to the training photos than webcam images. Full-size dataset photos run through this path: 30/30 accepted.
 
-**Next:** check against real blood tests, ideally with phone photos.
+**Next:** try phone photos in daylight, then check against real blood tests.
 
 ## Part C — conjunctiva segmentation (547 images, 2 annotators)
 

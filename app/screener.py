@@ -12,7 +12,10 @@ eyelid and some eye white filling most of the picture) is usually much better th
 a laptop webcam. JPG or PNG; iPhone HEIC photos must be exported as JPG first.
 
 Keys (click the window first): SPACE = start / take photo / use photo,
-R = retake / restart, S = skip a step, Q = quit.
+R = retake / restart, B = draw a box around the inner eyelid, S = skip a step, Q = quit.
+
+If the inner eyelid is not found automatically, the photo is shown so you can drag a box
+around it with the mouse; only the inside of the box is then searched.
 
 Privacy: no photo or video is ever written to disk. Frames stay in memory and
 the eyelid photo is dropped as soon as the result is shown. A --photo file is
@@ -90,6 +93,8 @@ class EyelidOutcome:
     probability: float | None = None
     at_risk: bool | None = None
     preview: np.ndarray | None = None   # photo with the found region outlined (memory only)
+    source: np.ndarray | None = None    # full photo, kept only until used, for drawing a box (memory only)
+    light: str = ""                     # if set: colours too unlike the training photos, so no score
 
 
 def guide_box(shape) -> tuple[int, int, int, int]:
@@ -98,25 +103,28 @@ def guide_box(shape) -> tuple[int, int, int, int]:
     return int(x0 * w), int(y0 * h), int(x1 * w), int(y1 * h)
 
 
-def check_eyelid(crops: list[np.ndarray], model: AnemiaModel) -> EyelidOutcome:
-    """Pick the sharpest crop, check quality, find the inner eyelid, estimate risk."""
-    results = [eyelid.analyse(c) for c in crops]
-    best = max(results, key=lambda r: r.sharpness)
+def check_eyelid(crops: list[np.ndarray], model: AnemiaModel, box=None) -> EyelidOutcome:
+    """Pick the sharpest crop, check quality, find the inner eyelid (inside `box` if given), estimate risk."""
+    results = [eyelid.analyse(c, box=box) for c in crops]
+    i = max(range(len(crops)), key=lambda k: results[k].sharpness)
+    best, source = results[i], crops[i]
     if not best.ok:
-        return EyelidOutcome(False, best.reason)
+        return EyelidOutcome(False, best.reason, source=source)
     x = features(best.image, best.mask)
     if x is None:
-        return EyelidOutcome(False, "inner eyelid not found")
-    p = model.probability(x)
-    prev = best.image.copy()
-    cnts, _ = cv2.findContours(best.mask.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        return EyelidOutcome(False, eyelid.NOT_FOUND, source=source)
+    light = model.colour_problem(x)
+    p = None if light else model.probability(x)
+    prev = cv2.resize(best.image, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
+    big = cv2.resize(best.mask.astype(np.uint8), None, fx=2, fy=2, interpolation=cv2.INTER_NEAREST)
+    cnts, _ = cv2.findContours(big, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     cv2.drawContours(prev, cnts, -1, (0, 255, 0), 2)
-    return EyelidOutcome(True, "", p, p >= model.threshold, prev)
+    return EyelidOutcome(True, "", p, None if light else p >= model.threshold, prev, source, light)
 
 
 def check_photo_file(path: str, model: AnemiaModel) -> EyelidOutcome:
     """Eyelid check on a photo file instead of the webcam (read only; nothing is saved)."""
-    img = cv2.imread(path)              # applies the phone's rotation (EXIF) automatically
+    img = eyelid.read_photo(path)
     if img is None:
         return EyelidOutcome(False, "could not read the photo file - use JPG or PNG")
     return check_eyelid([img], model)
@@ -125,6 +133,8 @@ def check_photo_file(path: str, model: AnemiaModel) -> EyelidOutcome:
 def advice(eye: EyelidOutcome | None) -> tuple[str, tuple]:
     if eye is None or not eye.ok:
         return "Eyelid check not done - please retake it", AMBER
+    if eye.light:
+        return "Please retake the photo in daylight", AMBER
     return ("Please get a blood test", RED) if eye.at_risk else ("Looks fine", GREEN)
 
 
@@ -148,7 +158,10 @@ def result_screen(m: Measurement | None, eye: EyelidOutcome | None, cutoff: floa
     if hr_ok:
         text(img, f"(confidence {m.confidence})", (420, 120), 0.6, GREY, 1, box=False)
     text(img, "Anemia risk:", (30, 180), 0.8, box=False)
-    if eye is not None and eye.ok:
+    if eye is not None and eye.ok and eye.light:
+        text(img, "unclear", (260, 180), 0.9, AMBER, box=False)
+        text(img, f"({eye.light}: colour not reliable)", (420, 180), 0.6, GREY, 1, box=False)
+    elif eye is not None and eye.ok:
         text(img, "HIGHER" if eye.at_risk else "LOW", (260, 180), 0.9, RED if eye.at_risk else GREEN, box=False)
         text(img, f"(score {eye.probability:.2f}, cut-off {cutoff:.2f})", (420, 180), 0.6, GREY, 1, box=False)
     else:
@@ -161,6 +174,38 @@ def result_screen(m: Measurement | None, eye: EyelidOutcome | None, cutoff: floa
          (30, 400), 0.5, GREY, 1, box=False)
     text(img, "R = new screening    Q = quit", (30, 480), 0.6, GREY, 1, box=False)
     return img
+
+
+def fit(img, max_w=960, max_h=640) -> tuple[np.ndarray, float]:
+    """Image scaled down to fit the screen, and the scale used."""
+    f = min(1.0, max_w / img.shape[1], max_h / img.shape[0])
+    return cv2.resize(img, None, fx=f, fy=f, interpolation=cv2.INTER_AREA), f
+
+
+class BoxDrawer:
+    """Mouse: press, drag, release = a box. `take()` returns it once, in the shown image's pixels."""
+
+    def __init__(self):
+        self.start = self.end = None
+        self.done = False
+
+    def on_mouse(self, event, x, y, *_):
+        if event == cv2.EVENT_LBUTTONDOWN:
+            self.start, self.end, self.done = (x, y), (x, y), False
+        elif event == cv2.EVENT_MOUSEMOVE and self.start and not self.done:
+            self.end = (x, y)
+        elif event == cv2.EVENT_LBUTTONUP and self.start and not self.done:
+            self.end, self.done = (x, y), True
+
+    def reset(self):
+        self.start, self.end, self.done = None, None, False
+
+    def take(self):
+        if not self.done:
+            return None
+        (x0, y0), (x1, y1) = self.start, self.end
+        self.reset()
+        return min(x0, x1), min(y0, y1), abs(x1 - x0), abs(y1 - y0)
 
 
 # ---------------------------------------------------------------- live app
@@ -190,6 +235,9 @@ def run(args) -> None:
     eye: EyelidOutcome | None = None
     hr: HRMeasurer | None = None
     message, crops, t_start, locked = "", [], time.monotonic(), False
+    source, drawer = None, BoxDrawer()   # photo being boxed by hand (memory only)
+    cv2.namedWindow(win)
+    cv2.setMouseCallback(win, drawer.on_mouse)
     use_photo = bool(args.photo)         # eyelid step: photo file (True) or webcam (False)
     if cap is not None:
         set_res(cap, 640, 480)
@@ -252,6 +300,9 @@ def run(args) -> None:
                     out = check_photo_file(args.photo, model)
                     if out.ok:
                         eye, message, state = out, "", "eye_confirm"
+                    elif out.reason == eyelid.NOT_FOUND:
+                        source, message, state = out.source, "Inner eyelid not found automatically.", "eye_box"
+                        drawer.reset()
                     else:
                         message = f"Please retake the photo ({out.reason})."
                 elif key == ord("c") and cap is not None:
@@ -279,17 +330,47 @@ def run(args) -> None:
                     out = check_eyelid(crops, model)
                     crops = []
                     if out.ok:
-                        eye, state = out, "eye_confirm"
+                        eye, message, state = out, "", "eye_confirm"
+                    elif out.reason == eyelid.NOT_FOUND:
+                        source, message, state = out.source, "Inner eyelid not found automatically.", "eye_box"
+                        drawer.reset()
                     else:
                         message, state = f"Please retake ({out.reason}).", "eye_intro"
+            elif state == "eye_box":
+                view, f = fit(source)
+                if drawer.start:
+                    cv2.rectangle(view, drawer.start, drawer.end, GREEN, 2)
+                text(view, "Drag a box around the red inner eyelid with the mouse.", (15, 30), 0.6)
+                text(view, "R = retake, S = skip", (15, 60), 0.6)
+                if message:
+                    text(view, message, (15, 90), 0.6, AMBER)
+                box = drawer.take()
+                if key == ord("r"):
+                    source, message, state = None, "", "eye_intro"
+                elif key == ord("s"):
+                    source, eye, message, state = None, None, "", "result"
+                elif box is not None and min(box[2:]) < 8:
+                    message = "Box too small - press, drag and release."
+                elif box is not None:
+                    out = check_eyelid([source], model, box=tuple(round(v / f) for v in box))
+                    if out.ok:
+                        eye, source, message, state = out, None, "", "eye_confirm"
+                    else:
+                        message = f"Nothing usable in that box ({out.reason}). Try again, or R = retake."
             elif state == "eye_confirm":
                 view = eye.preview.copy()
                 f = 640 / max(view.shape[:2])                    # fit a tall phone photo on screen too
                 view = cv2.resize(view, (round(view.shape[1] * f), round(view.shape[0] * f)))
                 text(view, "Green line = inner eyelid found.", (15, 30), 0.6)
-                text(view, "SPACE = use this photo, R = retake", (15, 60), 0.6)
+                text(view, "SPACE = use this photo, R = retake, B = draw a box", (15, 60), 0.6)
+                if eye.light:
+                    text(view, f"{eye.light.capitalize()}: no anemia estimate. Retake in daylight.", (15, 90), 0.6, AMBER)
                 if key == ord(" "):
-                    eye.preview, state = None, "result"           # drop the photo
+                    eye.preview = eye.source = None               # drop the photo
+                    state = "result"
+                elif key == ord("b"):
+                    source, eye, message, state = eye.source, None, "", "eye_box"
+                    drawer.reset()
                 elif key == ord("r"):
                     eye, message, state = None, "", "eye_intro"
             elif state == "result":

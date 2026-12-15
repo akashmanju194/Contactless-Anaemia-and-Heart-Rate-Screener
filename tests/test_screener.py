@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from app.screener import EyelidOutcome, advice, check_eyelid, check_photo_file, hr_text, result_screen
+from app.screener import BoxDrawer, EyelidOutcome, advice, check_eyelid, check_photo_file, hr_text, result_screen
 from tracks.heart_rate.measurement import combine
 from tracks.hemoglobin.model import FEATURES, AnemiaModel
 
@@ -78,6 +78,62 @@ def test_sclera_features():
     x = features(r.image, r.mask)
     assert x is not None and len(x) == len(FEATURES) and not np.isnan(x).any(), x
     assert x[FEATURES.index("a_minus_sclera")] > 10          # eyelid much redder than the eye white
+
+
+def warm_half_face():
+    """A fake 4000 px phone photo: warm-lit skin everywhere, a small eye with a pulled-down lid, a pink nail."""
+    import cv2
+    rng = np.random.default_rng(1)
+    img = np.zeros((750, 1000, 3), np.float32)
+    img[:] = (95, 145, 215)                                                     # warm skin (BGR)
+    img[:, 850:] = (110, 160, 185)                                              # wall
+    cv2.ellipse(img, (480, 330), (110, 75), 0, 0, 360, (45, 60, 225), -1)       # red inner eyelid...
+    cv2.ellipse(img, (480, 305), (108, 62), 0, 0, 360, (160, 215, 232), -1)     # ...below the eye white
+    cv2.circle(img, (480, 285), 42, (25, 35, 45), -1)                           # iris
+    cv2.ellipse(img, (620, 520), (45, 30), 0, 0, 360, (160, 180, 240), -1)      # finger nail
+    img += rng.normal(0, 10, img.shape)
+    return cv2.resize(np.clip(img, 0, 255).astype(np.uint8), None, fx=4, fy=4, interpolation=cv2.INTER_CUBIC)
+
+
+def test_wide_warm_photo():
+    """Half a face in warm light: the eyelid is located by itself, and also inside a hand-drawn box."""
+    from tracks.hemoglobin import eyelid
+    img = warm_half_face()
+    x, y, w, h = eyelid.locate_eyelid(img)
+    print(f"  located x={x} y={y} w={w} h={h}")
+    assert 1400 < x + w / 2 < 2440 and 1200 < y + h / 2 < 1700          # true lid: around (1920, 1540)
+    for box in (None, (1480, 1400, 900, 260)):
+        r = eyelid.analyse(img, box=box)
+        b, g, red = r.image[r.mask].mean(axis=0)
+        print(f"  box={box} -> ok={r.ok} {r.reason} region {r.region_frac:.2f}, mean R/G {red / g:.1f}")
+        assert r.ok and red / g > 2.5                                    # eyelid (3.8), not skin (1.5)
+    assert not eyelid.analyse(img, box=(2300, 1950, 400, 260)).ok        # the nail
+    plain = img.copy()
+    plain[1000:1700, 1400:2440] = img[2200:2900, 400:1440]               # cover the eye with skin
+    assert not eyelid.analyse(plain).ok
+
+
+def test_box_drawer():
+    import cv2
+    d = BoxDrawer()
+    d.on_mouse(cv2.EVENT_LBUTTONDOWN, 200, 150)
+    d.on_mouse(cv2.EVENT_MOUSEMOVE, 120, 90)
+    assert d.take() is None                                              # still dragging
+    d.on_mouse(cv2.EVENT_LBUTTONUP, 100, 80)
+    assert d.take() == (100, 80, 100, 70) and d.take() is None
+
+
+def test_unreliable_light_gives_no_score():
+    """Colours far outside the training photos -> 'retake in daylight', never 'Looks fine'."""
+    m = dummy_model()
+    m.lo, m.hi = np.full(len(FEATURES), -1000.0), np.full(len(FEATURES), 1000.0)
+    assert check_eyelid(eye_like(), m).probability is not None
+    m.lo[FEATURES.index("b_mean")], m.hi[FEATURES.index("b_mean")] = -40, -30
+    out = check_eyelid(eye_like(), m)
+    print(f"  {out.light} -> {advice(out)[0]}")
+    assert out.ok and out.probability is None and out.light == "light too yellow"
+    assert "retake" in advice(out)[0]
+    result_screen(None, out, 0.5)
 
 
 def test_advice_and_result_screen():

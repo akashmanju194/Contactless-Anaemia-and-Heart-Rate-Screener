@@ -149,7 +149,7 @@ def main() -> None:
         trained_on=f"Eyes-defy India {len(y)} people ({int(y.sum())} anemic) + Italy {len(y_it)} "
                    f"({int(y_it.sum())} anemic), auto inner-eyelid region",
         cv_sensitivity=round(a["sens"][0], 1), cv_specificity=round(a["spec"][0], 1),
-        cv_auc=round(a["auc"][0], 2), target_sensitivity=TARGET_SENS)).save()
+        cv_auc=round(a["auc"][0], 2), target_sensitivity=TARGET_SENS), X=np.vstack([X_auto, X_it])).save()
     print(f"saved models/anemia_model.json (cut-off {thr:.3f})")
 
     n, na = len(y), int(y.sum())
