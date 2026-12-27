@@ -1,145 +1,172 @@
-"""Checks for the eyelid part (no camera, no dataset, no trained model needed).
+"""Checks for the screening app's logic (no camera, no dataset, no trained model needed).
 
     python -m tests.test_screener
 """
 
 from __future__ import annotations
 
-import sys
-from contextlib import contextmanager
 from unittest.mock import patch
 
-import cv2
 import numpy as np
 
-from app.checks import check_picture, measure_frames
-from tracks.hemoglobin import eyelid, finder
-from tracks.hemoglobin.features import from_linear, to_linear
-from tracks.hemoglobin.pallor import PallorModel
-
-LID = (40, 170, 430, 90)                                 # where eye_like() puts the red band
+from app.checks import check_picture, judge_looks, lamp_test
+from tracks.hemoglobin import eyelid
+from tracks.hemoglobin.model import FEATURES, AnemiaModel
 
 
-def dummy_model():
-    return PallorModel(pale=1.0, fine=1.3, white=0.0, info=dict(anemic_fine=10, healthy_pale=30))
+def dummy_model(threshold=0.5):
+    k = len(FEATURES)
+    return AnemiaModel(np.zeros(k), np.ones(k), np.zeros(k), 0.0, threshold, {})   # always p = 0.5
 
 
-def eye_like(seed=0, gain=1.0, lid=(95, 90, 215)):
+def eye_like(seed=0, gain=1.0, blur=False):
     """A fake close-up: skin, a white band (eye white) and a red band (inner eyelid), with texture."""
+    import cv2
     rng = np.random.default_rng(seed)
     img = np.zeros((360, 512, 3), np.float32)
     img[:] = (90, 110, 150)                               # skin (BGR)
     img[60:170] = (225, 225, 230)                         # eye white
-    x, y, w, h = LID
-    img[y:y + h, x:x + w] = lid                           # red inner eyelid
+    img[170:260, 40:470] = (95, 90, 215)                  # red inner eyelid
     img += rng.normal(0, 12, img.shape)                   # texture / vessels / noise
-    return np.clip(img * gain, 0, 255).astype(np.uint8)
+    if blur:
+        img = cv2.GaussianBlur(img, (0, 0), 6)
+    return [np.clip(img * gain, 0, 255).astype(np.uint8)] * 3
 
 
-def lid_trace(img, thorough=True):
-    """What the finder should say about eye_like(), so these checks need no trained weights."""
-    x, y, w, h = LID
-    m = np.zeros(img.shape[:2], bool)
-    m[y:y + h, x:x + w] = True
-    return finder.Trace(img, m, LID, 0.95)
-
-
-@contextmanager
-def pretend_finder(found=True):
-    with patch.object(finder, "trace", lid_trace if found else lambda *a, **k: None), patch.object(finder, "available", lambda: False):
-        yield
-
-
-def test_picture_checks():
+def test_eyelid_quality_checks():
     m = dummy_model()
-    with pretend_finder():
-        ok = check_picture(eye_like(), m)
-        assert ok.ok and ok.redness > 1.3 and ok.outline().shape[2] == 3
-        assert check_picture(eye_like(gain=0.08), m).reason == eyelid.TOO_DARK
-        assert check_picture(eye_like(gain=3), m).reason == eyelid.TOO_BRIGHT
-    with pretend_finder(False):
-        assert check_picture(eye_like(), m).reason == eyelid.NOT_FOUND
-    assert check_picture(None, m).reason == "unreadable"
-    assert check_picture(np.zeros((20, 20, 3), np.uint8), m).reason == "too small"
-
-
-def test_any_light_gets_an_answer():
-    """27 December 2026: six of seven good phone photos were refused as too yellow, too bright or blurry."""
-    m, img = dummy_model(), eye_like()
-    with pretend_finder():
-        for lamp in ((1.3, 1, .8), (.35, .85, 1), (.95, 1.1, .9), (.4, .4, .4)):
-            assert check_picture(from_linear(to_linear(img) * np.array(lamp)), m).ok, lamp
-        assert check_picture(cv2.GaussianBlur(img, (0, 0), 6), m).ok
-        plain, dim = (check_picture(from_linear(to_linear(img) * g), m).redness for g in (1, .5))
-    assert abs(plain - dim) < 0.08                        # brightness alone doesn't change the number
-
-
-def test_paler_eyelid_reads_lower():
-    m = dummy_model()
-    with pretend_finder():
-        numbers = [check_picture(eye_like(lid=lid), m).redness for lid in ((95, 90, 215), (130, 130, 215), (165, 170, 215))]
-    assert numbers[0] > numbers[1] > numbers[2]
-
-
-def test_a_drawn_box_always_gives_an_answer():
-    """Marking the eyelid by hand used to run into the same refusals as before."""
-    m = dummy_model()
-    for img in (eye_like(), eye_like(lid=(120, 125, 165)), cv2.GaussianBlur(eye_like(), (0, 0), 6), from_linear(to_linear(eye_like()) * np.array([.35, .85, 1]))):
-        with pretend_finder(False):
-            look = check_picture(img, m, box=(60, 160, 380, 110))
-        assert look.ok and look.redness is not None
-
-
-def test_several_pictures():
-    m = dummy_model()
-    assert [m.answer([v]) for v in (.8, 1.1, 1.5)] == ["pale", "unsure", "fine"]
-    assert m.answer([.8, .9, 1.5]) == "unsure" and m.contradict([.8, .9, 1.5])
-    assert m.answer([.8, .8, .9, .7, 1.5]) == "pale"
-    with pretend_finder():
-        looks = [eyelid.analyse(eye_like(seed=i)) for i in range(4)]
-    assert measure_frames(looks, m).ok and not measure_frames([], m).ok
+    ok = check_picture(eye_like()[0], m)
+    assert ok.ok and ok.flagged is True and ok.route == "direct"
+    assert ok.outline().shape[2] == 3 and len(lamp_test(ok, m)) == 4
+    for img, expect in ((eye_like(gain=0.2)[0], "too dark"), (eye_like(blur=True)[0], "blurry"), (None, "unreadable"),
+                        (np.zeros((20, 20, 3), np.uint8), "too small")):
+        out = check_picture(img, m)
+        print(f"  -> {out.reason}")
+        assert not out.ok and out.reason == expect
 
 
 def test_photo_from_memory():
-    data = cv2.imencode(".jpg", eye_like())[1].tobytes()
+    import cv2
+    data = cv2.imencode(".jpg", eye_like()[0])[1].tobytes()
     assert eyelid.decode_photo(data).shape == (360, 512, 3)
     assert eyelid.decode_photo(b"not an image") is None and eyelid.decode_photo(b"") is None
-    assert eyelid.decode_photo(b"\0\0\0\x18ftypheic" + b"\0" * 50) is None                        # broken HEIC
 
 
-def test_strong_iphone_reds_are_not_cut_off():
-    """The wide-colour conversion used to push strong reds to the maximum, which then looked overexposed."""
-    img = np.full((200, 200, 3), 120, np.uint8)
-    img[50:150, 50:150] = (60, 70, 245)
-    jpg, note = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 98])[1].tobytes(), b"ICC_PROFILE Display P3"
-    out = eyelid.decode_photo(jpg[:2] + b"\xff\xfe" + (len(note) + 2).to_bytes(2, "big") + note + jpg[2:])      # as a JPEG comment
-    red = out[100, 100].astype(int)
-    assert red[2] > 240 and red[1] < 70 and out[10, 10].max() < 119                               # made room, kept the colour
+def test_frames_that_disagree_give_no_answer():
+    """Webcam: several frames of one eyelid. A split vote is reported as such, not hidden."""
+    m, looks = dummy_model(), [eyelid.analyse(eye_like(seed=i)[0]) for i in range(4)]
+    with patch.object(m, "probability", side_effect=[.9, .8, .2, .1]):
+        split = judge_looks(looks, m)
+    assert split.ok and split.flagged is None and split.problem == "frames disagree"
+    with patch.object(m, "probability", side_effect=[.9, .8, .7, .1]):
+        assert judge_looks(looks, m).flagged is True
 
 
-def test_heic_opens_on_a_mac():
-    if sys.platform != "darwin":
-        return
-    from tracks.hemoglobin.heic import to_jpeg
-    png = cv2.imencode(".png", eye_like())[1].tobytes()  # the same macOS call reads PNG and HEIC
-    assert cv2.imdecode(np.frombuffer(to_jpeg(png), np.uint8), 1).shape == (360, 512, 3)
+def test_sclera_features():
+    """The fake eye has an eye white above the red eyelid: the sclera features must be found."""
+    from tracks.hemoglobin import eyelid
+    from tracks.hemoglobin.model import features
+    r = eyelid.analyse(eye_like()[0])
+    x = features(r.image, r.mask)
+    assert x is not None and len(x) == len(FEATURES) and not np.isnan(x).any(), x
+    assert x[FEATURES.index("a_minus_sclera")] > 10          # eyelid much redder than the eye white
 
 
-def test_finder_with_real_weights():
-    if not finder.available():
-        print("  no weights here, skipped")
-        return
-    noise = np.random.default_rng(0).integers(90, 110, (480, 640, 3), np.uint8)
-    assert finder.trace(noise) is None
+def warm_half_face():
+    """A fake 4000 px phone photo: warm-lit skin everywhere, a small eye with a pulled-down lid, a pink nail."""
+    import cv2
+    rng = np.random.default_rng(1)
+    img = np.zeros((750, 1000, 3), np.float32)
+    img[:] = (95, 145, 215)                                                     # warm skin (BGR)
+    img[:, 850:] = (110, 160, 185)                                              # wall
+    cv2.ellipse(img, (480, 330), (110, 75), 0, 0, 360, (45, 60, 225), -1)       # red inner eyelid...
+    cv2.ellipse(img, (480, 305), (108, 62), 0, 0, 360, (160, 215, 232), -1)     # ...below the eye white
+    cv2.circle(img, (480, 285), 42, (25, 35, 45), -1)                           # iris
+    cv2.ellipse(img, (620, 520), (45, 30), 0, 0, 360, (160, 180, 240), -1)      # finger nail
+    img += rng.normal(0, 10, img.shape)
+    return cv2.resize(np.clip(img, 0, 255).astype(np.uint8), None, fx=4, fy=4, interpolation=cv2.INTER_CUBIC)
+
+
+def test_wide_warm_photo():
+    """Half a face in warm light: the eyelid is located by itself, and also inside a hand-drawn box."""
+    from tracks.hemoglobin import eyelid
+    img = warm_half_face()
+    x, y, w, h = eyelid.locate_eyelid(img)
+    print(f"  located x={x} y={y} w={w} h={h}")
+    assert 1400 < x + w / 2 < 2440 and 1200 < y + h / 2 < 1700          # true lid: around (1920, 1540)
+    for box in (None, (1480, 1400, 900, 260)):
+        r = eyelid.analyse(img, box=box)
+        b, g, red = r.image[r.mask].mean(axis=0)
+        print(f"  box={box} -> ok={r.ok} {r.reason} region {r.region_frac:.2f}, mean R/G {red / g:.1f}")
+        assert r.ok and red / g > 2.5                                    # eyelid (3.8), not skin (1.5)
+    plain = img.copy()
+    plain[1000:1700, 1400:2440] = img[2200:2900, 400:1440]               # cover the eye with skin
+    assert not eyelid.analyse(plain).ok
+
+
+def test_box_trusts_the_user():
+    """A pale, shadowed eyelid is refused automatically but used when the user boxes it."""
+    import cv2
+
+    from tracks.hemoglobin import eyelid
+    img = np.full((750, 1000, 3), (75, 100, 130), np.float32)                    # shadowed skin (BGR)
+    cv2.ellipse(img, (480, 330), (110, 75), 0, 0, 360, (92, 98, 150), -1)        # pale inner eyelid
+    cv2.ellipse(img, (480, 305), (108, 62), 0, 0, 360, (150, 175, 180), -1)      # eye white
+    img = np.clip(img + np.random.default_rng(2).normal(0, 8, img.shape), 0, 255).astype(np.uint8)
+    with patch("tracks.hemoglobin.finder.find", return_value=None):              # the learned finder may well see it
+        assert not eyelid.analyse(img).ok
+    r = eyelid.analyse(img, box=(370, 350, 220, 60))
+    b, g, red = r.image[r.mask].mean(axis=0)
+    print(f"  boxed pale lid -> ok={r.ok} {r.reason}, mean R/G {red / g:.2f} (lid 1.53, skin 1.30)")
+    assert r.ok and red / g > 1.42
+    assert eyelid.analyse((img * 0.3).astype(np.uint8), box=(370, 350, 220, 60)).reason == "too dark"
+
+
+def light_model():
+    """Dummy model whose light limits are the real training ones (feature ranges left wide open)."""
+    m = dummy_model()
+    m.lo, m.hi = np.full(len(FEATURES), -1000.0), np.full(len(FEATURES), 1000.0)
+    m.white = np.array([[0.8, 17.6], [-15.5, 3.7]])
+    return m
+
+
+def corrected_model():
+    from tracks.hemoglobin.model import CorrectedModel
+    return CorrectedModel(np.array([.73, .58, .58]), np.zeros(7), np.ones(7), np.zeros(7), 0.0, 0.5, {})
+
+
+def test_unusual_light():
+    """Tinted photo: corrected with the eye white if that model is there, otherwise no answer.
+    Overexposed eyelid: never an answer, its colour is gone."""
+    m, good = light_model(), eye_like()[0].astype(np.float32)
+    good[60:170] += (12, -3, 0)                                           # slightly bluish eye white, as in training
+    tinted = np.clip(good * (0.75, 1, 1), 0, 255).astype(np.uint8)
+    burnt = np.clip(good * (1, 1, 1.3), 0, 255).astype(np.uint8)
+    assert check_picture(good.astype(np.uint8), m).route == "direct"
+    refused = check_picture(tinted, m)
+    assert refused.ok and refused.flagged is None and refused.problem == "light too yellow"
+    m.corrected = corrected_model()
+    fixed = check_picture(tinted, m)
+    assert fixed.route == "corrected" and fixed.flagged is not None
+    assert check_picture(burnt, m).flagged is None
+
+
+def test_correction_undoes_a_lamp():
+    """The same eyelid under two lamps gives nearly the same features once corrected."""
+    from tracks.hemoglobin.features import from_linear, to_linear
+    c, r = corrected_model(), eyelid.analyse(eye_like()[0])
+    lamp = from_linear(to_linear(r.image) * np.array([.6, .95, 1.0]))
+    a, b = c.features(r.image, r.mask), c.features(lamp, r.mask)
+    assert abs(a - b)[2:].max() < 2.5 and abs(a - b)[:2].max() < 0.15, (a, b)
 
 
 def test_no_photo_is_saved():
     """The app must never write images: no imwrite / VideoWriter / np.save in the app or eyelid code."""
     from pathlib import Path
     root = Path(__file__).resolve().parents[1]
-    for f in ("app/engine.py", "app/server.py", "app/camera.py", "app/checks.py", "tracks/hemoglobin/eyelid.py", "tracks/hemoglobin/finder.py", "tracks/hemoglobin/heic.py"):
+    for f in ("app/engine.py", "app/server.py", "app/camera.py", "app/checks.py", "tracks/hemoglobin/eyelid.py", "tracks/hemoglobin/finder.py"):
         src = (root / f).read_text()
-        for bad in ("imwrite", "VideoWriter", "np.save", "savez", "write_bytes", "write_text", "tempfile"):
+        for bad in ("imwrite", "VideoWriter", "np.save", "savez", "write_bytes", "write_text"):
             assert bad not in src, f"{f} contains {bad}"
 
 

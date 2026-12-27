@@ -11,10 +11,10 @@ p{max-width:70ch;margin-top:3.5vh}a{color:inherit}
 <table><thead><tr><th>Question</th><th>Before</th><th>Now</th><th>Measured on</th></tr></thead><tbody>
 <tr><td>Heart rate right within 5 beats, all attempts</td><td>60%</td><td>81%</td><td>116 attempts by <a href="results/hr_accumulate.md">patients kept aside for testing</a></td></tr>
 <tr><td>The same with webcam-like noise</td><td>26%</td><td>72%</td><td>The same recordings with simulated noise</td></tr>
-<tr><td>Eyelid found in a half-face photo</td><td>23%</td><td>99%</td><td><a href="results/eyelid_finder.md">138 later photos</a> from the same collection</td></tr>
-<tr><td>Cool daylight photo gets an answer</td><td>0%</td><td>100%</td><td><a href="results/anemia_india.md">93 people in India</a>, simulated light</td></tr>
-<tr><td>People with anemia who are called not pale</td><td>11%</td><td>11%</td><td><a href="results/anemia_india.md">Cross-validation</a>, no independent Indian test set. Now another 20% get “not sure”</td></tr>
-<tr><td>People without anemia who are called pale</td><td>67%</td><td>38%</td><td>The same people. Now another 39% get “not sure”</td></tr>
+<tr><td>Eyelid found in a half-face photo</td><td>23%</td><td>100%</td><td><a href="results/eyelid_finder.md">138 later photos</a> from the same collection</td></tr>
+<tr><td>Cool daylight photo gets an answer</td><td>0%</td><td>100%</td><td><a href="results/eyelid_light.md">93 people in India</a>, simulated light</td></tr>
+<tr><td>People with anemia who are flagged</td><td>89%</td><td>89%</td><td><a href="results/anemia_india.md">Cross-validation</a>, no independent Indian test set</td></tr>
+<tr><td>People without anemia who are also flagged</td><td>67%</td><td>67%</td><td>Unchanged, and the main weakness</td></tr>
 </tbody></table>
-<p>Not yet checked against an oximeter or a blood test on an ordinary webcam. The heart-rate data has no skin-tone labels. On other cameras the colour cut-offs may not fit: on 26 children photographed with a phone, everyone was called pale. That answer is a reason to ask for a blood test, nothing more.</p>
+<p>Not yet checked against an oximeter or a blood test on an ordinary webcam. The heart-rate data has no skin-tone labels. Being flagged is a reason to ask for a blood test, nothing more.</p>
 </body></html>

@@ -6,6 +6,7 @@ and the Host header must be this computer, so other web pages open in the browse
 
 from __future__ import annotations
 
+import csv
 import json
 import secrets
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -19,10 +20,29 @@ from app.engine import Engine
 from tracks.hemoglobin import eyelid
 
 UI = Path(__file__).resolve().parent / "ui"
+RESULTS = Path(__file__).resolve().parents[1] / "results"
 FILES = {"/": ("index.html", "text/html; charset=utf-8"), "/style.css": ("style.css", "text/css; charset=utf-8"),
          "/app.js": ("app.js", "text/javascript; charset=utf-8"), "/icon.svg": ("icon.svg", "image/svg+xml")}
 MAX_PHOTO = 40_000_000
 CSP = "default-src 'self'; img-src 'self' blob:; style-src 'self'; script-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+
+
+def study_numbers(engine: Engine) -> dict:
+    """Measured study results shown beside the answers."""
+    scores: dict[str, list] = {"direct": [], "corrected": []}
+    path = RESULTS / "anemia_scores.csv"
+    if path.exists():
+        with path.open() as f:
+            for r in csv.DictReader(f):
+                scores[r["route"]].append([int(r["anemic"]), float(r["score_minus_cutoff"])])
+    m = engine.model
+    rates = {}
+    if m is not None:
+        for route, info in (("direct", m.info), ("corrected", m.corrected.info if m.corrected else {})):
+            if info:
+                rates[route] = dict(found=round(info["cv_sensitivity"]), false_alarm=round(100 - info["cv_specificity"]))
+    example = UI / "example.json"
+    return dict(scores=scores, rates=rates, example=json.loads(example.read_text()) if example.exists() else None)
 
 
 def make_server(engine: Engine, port: int = 0) -> tuple[ThreadingHTTPServer, str]:
@@ -65,6 +85,8 @@ def make_server(engine: Engine, port: int = 0) -> tuple[ThreadingHTTPServer, str
                     return self._send(200, (UI / "index.html").read_bytes(), FILES["/"][1])
                 if url.path == "/state":
                     return self._json(engine.state())
+                if url.path == "/study":
+                    return self._json(study_numbers(engine))
                 if url.path == "/frame":
                     got = engine.preview(int(query.get("after", ["-1"])[0]))
                     return self._send(204) if got is None else self._send(200, got[1], "image/jpeg", X_Frame=str(got[0]))
@@ -90,7 +112,7 @@ def make_server(engine: Engine, port: int = 0) -> tuple[ThreadingHTTPServer, str
                     engine.act(data.pop("action", ""), data)
                     return self._json(engine.state())
                 if url.path == "/photo":
-                    engine.photo(eyelid.decode_photo(body), more="more" in parse_qs(url.query))
+                    engine.photo(eyelid.decode_photo(body))
                     return self._json(engine.state())
                 self._send(404)
             except (BrokenPipeError, ConnectionResetError):

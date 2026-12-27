@@ -1,13 +1,13 @@
-# Contactless anemia and heart-rate screener
+# Contactless anemia + vitals screener
 
-Two checks with an ordinary camera: the colour of the inner lower eyelid (paleness can be a sign of anemia)
-and heart rate from the face. **Not a medical device. A screening tool, not a diagnosis.**
+Software-only, live-demoable screening prototype. **Not a medical device.
+This is a screening tool, not a diagnosis.**
 
 | Part | What it does |
 |---|---|
-| `app/` | The app: a first screen with two buttons, and one screen per check |
-| `tracks/hemoglobin/` | Finds and outlines the inner eyelid, and measures how red it is |
+| `app/` | The screener: a local interface in its own window (consent, heart rate, eyelid, result) |
 | `tracks/heart_rate/` | Heart rate from face video (rPPG, POS) |
+| `tracks/hemoglobin/` | Finds the inner eyelid and compares its colour with a small study model |
 | `eval/`, `results/` | How every number here was measured |
 
 ## Start it
@@ -16,10 +16,10 @@ and heart rate from the face. **Not a medical device. A screening tool, not a di
 
 It opens a window on this computer only (`127.0.0.1`). No picture, video or result is saved or sent anywhere.
 
-- **Eyelid.** Pull the lower lid down, look up and come close. The photo is taken by itself. Or choose one or more phone photos (JPG, PNG or iPhone HEIC). If the line is in the wrong place, draw a box around the red part.
-- **Heart rate.** Face a window and press Start. It takes 15 to 60 seconds.
-
-The two checks don't depend on each other.
+1. **Consent.** "Show it on a recorded study video instead" runs the same steps without a camera, clearly labelled as a recording.
+2. **Heart rate.** Face a window and press Start. It stops as soon as it is sure, usually after 15 to 30 seconds. Poor light, distance or movement is pointed out while you can still fix it. If 60 seconds aren't enough, **Keep measuring** adds 30 more without throwing away what it has.
+3. **Eyelid.** Pull the lower lid down, look up and bring the eye close. The picture is taken by itself once it is clear. You can also choose a phone photo (JPG or PNG), which is usually fairer, or mark the eyelid by hand.
+4. **Result.** Both answers, with how often each has been wrong in testing.
 
 ## New installation
 
@@ -28,31 +28,24 @@ Python 3.10 or newer (tested with 3.14). Datasets and model files are not in thi
 ```bash
 python3 -m venv .venv && source .venv/bin/activate
 python -m pip install -r requirements.txt && ./scripts/get_model.sh   # packages and the face model
-python -m eval.eyelid_finder     # eyelid finder; needs data/conjunctiva_seg, data/eyes_defy and data/mcd_rppg
-python -m eval.anemia_india      # colour cut-offs; needs data/eyes_defy (and data/imagehb_sample for one extra test)
+python -m eval.anemia_india      # eyelid colour models; needs data/eyes_defy (India and Italy folders)
+python -m eval.eyelid_finder     # eyelid finder; needs data/conjunctiva_seg and data/mcd_rppg
 python -m app
 ```
 
-Without the eyelid files, heart rate still works. `python -m app --recording` adds a button that measures heart rate from a recorded study video, for when there is no camera.
+Without the eyelid models, heart rate still works. Without the finder, an older and much weaker colour rule looks for the eyelid.
 
 ## How well it works
 
 | Evidence | Result | Limit |
 |---|---|---|
-| [Finding the eyelid](results/eyelid_finder.md) | Found in 97 to 100% of phone photos, near or far | The same person may be in training and test photos |
-| [Eyelid colour, 93 adults in India](results/anemia_india.md) | Of people with anemia: 69% pale, 20% not sure, 11% missed. Of people without: 38% called pale | Cross-validation, study camera |
-| [Eyelid colour, 26 children in India](results/anemia_india.md) | Ranks them with AUC 0.72 (0.5 is chance) | Very small. The cut-offs don't suit that camera: all were called pale |
 | [Heart rate, held-out patients](results/hr_accumulate.md) | A number in 86% of attempts, 94% of those within 5 BPM. With webcam-like noise: 73% and 98% | Noise is simulated. Least reliable above 105 BPM. No skin-tone labels |
+| [Finding the eyelid](results/eyelid_finder.md) | 100% of 138 half-face phone photos (old rule 23%) | The same person may be in training and test photos |
+| [Anemia, 93 people in India](results/anemia_india.md) | Flags 89% of anemic people, and 67% of people who are not | Cross-validation. No independent Indian test set |
+| [Eyelid in other light](results/eyelid_light.md) | Cool daylight photos answered: 100% (before: 0%) | Simulated light. Laptop cameras still flag nearly everyone |
 | [Hemoglobin estimate](results/robustness.md) | Range about 7 g/dL wide, so the app doesn't show one | |
 
 Checks: `python -m tests` (no camera needed) and `python -m eval.rehearse` (recorded inputs through the whole calculation). See [DEMO.md](DEMO.md).
-
-## How the eyelid check works
-
-1. A small neural network looks at the picture, picks the likeliest spots, zooms in and outlines the inner eyelid (`finder.py`).
-2. Hemoglobin swallows green light, so the check measures red against green inside the outline.
-3. The eye white shows the colour of the lamp. Half of its tint is subtracted (`pallor.py`): all of it would be right if every eye white were the same, but many are slightly yellow or brown.
-4. Two cut-offs give three answers: pale, not sure, not pale. With several photos the middle one counts, and photos that contradict each other give "not sure".
 
 ## Heart-rate-only live view (setup as above)
 
@@ -156,15 +149,15 @@ and use the same folder layout.
 
 ```
 app/__main__.py                 starts the screener (python -m app)
-app/engine.py, camera.py        the two checks, live guidance and the camera
-app/checks.py                   eyelid picture -> number
+app/engine.py, camera.py        the session, live guidance and the camera
+app/checks.py                   eyelid picture -> answer
 app/server.py, app/ui/          local-only web server and the interface
 app/live_hr.py                  heart-rate live view + CSV logging (for oximeter checks)
-tracks/hemoglobin/finder.py     find and outline the inner eyelid
-tracks/hemoglobin/eyelid.py     read photos (heic.py: iPhone files), frame the eyelid, refuse what can't be measured
-tracks/hemoglobin/pallor.py     how red it is, and the three answers
-eval/eyelid_finder.py           train and test the finder
-eval/anemia_india.py            set the cut-offs, cross-validate, test on Italy and on Indian children
+tracks/hemoglobin/eyelid.py     find the inner eyelid + photo quality (dark / blurry)
+tracks/hemoglobin/model.py      anemia risk: logistic regression on eyelid colour
+eval/anemia_india.py            train (India + Italy) + person-level cross-validation on India
+eval/light_test.py              re-light dataset photos: does the light check stop wrong answers?
+eval/anemia_experiments.py      compare feature versions + ROC curve (results/anemia_roc.png)
 tracks/heart_rate/pipeline.py   frame -> ROIs -> estimate; shared by live app and dataset runs
 tracks/heart_rate/profiles.py   named settings: tuned (default), legacy
 tracks/heart_rate/roi.py        landmarks -> ROIs -> mean RGB (optional skin filter, face oval)

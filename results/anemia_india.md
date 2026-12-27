@@ -1,51 +1,14 @@
-# Eyelid colour check
+# Anemia model — Eyes-defy India, cross-validated by person
 
-One number per photo: how red the inner eyelid is, partly corrected with the eye white. Anemia is by the WHO cut-offs. AUC: how well the number ranks people, 0.5 is a coin toss and 1 is perfect, with a 95% range.
+93 people, 66 anemic (WHO cut-offs by age and sex), one photo each. 5-fold cross-validation by person, repeated 10 times; mean (lowest–highest repeat). Cut-off chosen inside each training part to catch ~90% of anemic people. Model: logistic regression. Italy photos (120 people) are only ever added to the training part; all numbers are on India people. Features: RG_mean, RG_median, a_mean, a_median, a_p10, a_p90, b_mean, a_top5_median, RG_top5_median, a_minus_sclera, b_minus_sclera, RG_over_sclera, a_white_balanced. Comparison of versions: results/anemia_experiments.md.
 
-## Does the number separate people?
+| inner-eyelid pixels from | finds anemic people (sensitivity) | says healthy people are fine (specificity) | % of everyone flagged | AUC |
+|---|---|---|---|---|
+| auto, 13 features, trained on India + Italy (the app) | 88.6% (86–91) | 33.3% (30–41) | 82% | 0.68 (0.68–0.69) |
+| auto, 7 features, India only (previous app model) | 90.3% (86–94) | 21.1% (19–22) | 87% | 0.65 (0.62–0.68) |
+| expert outline, 7 features, India only (upper bound) | 89.5% (86–94) | 32.6% (26–41) | 83% | 0.69 (0.66–0.72) |
+| flag everyone (baseline) | 100% | 0% | 100% | 0.50 |
 
-| people | anemic | AUC | used for |
-|---|---:|---:|---|
-| India, 93 adults, study camera with a lamp | 66 | 0.70 (0.58 to 0.82) | setting the cut-offs |
-| Italy, 120 adults, same camera | 23 | 0.89 (0.82 to 0.95) | testing only |
-| India, 26 children, ordinary phone photos of both eyes | 13 | 0.72 (0.50 to 0.91) | testing only |
+Auto region vs the expert outline (Dice, median): palpebral 0.37, palpebral + forniceal 0.78.
 
-The model this replaces scored 0.68 on the Indian adults in the study's own light and 0.64 in any other light. With 93 people the difference is within chance; what clearly changed is that every photo gets an answer, and other light rarely moves the ranking.
-
-## What the app says (Indian adults, cut-offs set on other people)
-
-| | pale | not sure | not pale |
-|---|---:|---:|---:|
-| people with anemia | 69% | 20% | 11% |
-| people without | 38% | 39% | 23% |
-
-## Same photos, other light and cameras (simulated)
-
-| change | gets an answer | AUC | same answer as before | flips between pale and not pale |
-|---|---:|---:|---:|---:|
-| as photographed | 100% | 0.70 | 100% | 0% |
-| cool daylight | 100% | 0.71 | 75% | 0% |
-| warm room lamp | 100% | 0.70 | 85% | 0% |
-| very warm lamp | 100% | 0.69 | 66% | 0% |
-| greenish tube light | 100% | 0.69 | 77% | 0% |
-| half the light | 100% | 0.70 | 99% | 0% |
-| slightly blurred | 100% | 0.69 | 90% | 0% |
-| clearly blurred | 100% | 0.69 | 77% | 0% |
-| washed-out camera | 100% | 0.70 | 61% | 5% |
-| vivid camera | 100% | 0.70 | 46% | 4% |
-
-## How much of the eye white's tint to subtract
-
-| share | India, adults | Italy | India, children |
-|---|---:|---:|---:|
-| 0% | 0.74 | 0.92 | 0.66 |
-| 25% | 0.73 | 0.91 | 0.68 |
-| 50% (used) | 0.70 | 0.89 | 0.72 |
-| 75% | 0.67 | 0.86 | 0.74 |
-| 100% | 0.64 | 0.83 | 0.76 |
-
-## Limits
-
-- Half was chosen after seeing this last table, so the children are a check but not a completely blind one.
-- The cut-offs belong to cameras that show colour like the study's. A washed-out camera makes everyone look paler: with these cut-offs 100% of the children's photos count as pale, although half the children are healthy.
-- Small groups. No blood test has been compared with this app on an ordinary phone or laptop.
+Caveats: (1) small data (93 people) — expect a few % to change with new data. (2) Photos were taken with a phone macro attachment and its own LED; the webcam sees a smaller, differently lit eyelid, so these numbers are an upper bound for the app until it is checked against blood tests. (3) India is no longer an untouched test set; there is no independent Indian test set now. (4) The 13-feature version was picked as the best of 7 versions on these same people, so its numbers are slightly optimistic; its AUC gain over the previous model is within noise. (5) Italy photos differ from India photos as a batch (a model tells them apart with AUC 0.98), so Italy may help or hurt on new Indian data.

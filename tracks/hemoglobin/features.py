@@ -53,7 +53,7 @@ def conjunctiva_features(img_bgr: np.ndarray, mask: np.ndarray) -> np.ndarray | 
     return np.array(feats, dtype=np.float64)
 
 
-# --- extra features tried on 2026-12-13 (script removed, see git history) ---------------------------
+# --- extra features tried on 2026-12-13 (eval/anemia_experiments.py) ---------------------------
 
 def find_sclera(img_bgr: np.ndarray, conj_mask: np.ndarray, near_px: int = 25) -> np.ndarray:
     """Eye-white pixels in the same photo, used as a white reference for the lighting.
