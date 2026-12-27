@@ -12,6 +12,12 @@ Chosen by eval/anemia_experiments.py (best cross-validated AUC; results/anemia_e
 The model is saved as plain JSON (no pickle) in models/anemia_model.json,
 which is gitignored like every model file. Train it with:
     python -m eval.anemia_india
+
+Two routes to an answer (added 2026-12-27, results/eyelid_light.md):
+  direct     the photo's light is like the study photos': the 13-feature model, on the photo as it is.
+  corrected  it is not (daylight is bluer than the study's lamp, so ordinary daylight photos land here):
+             the photo is first scaled so that its eye white matches the study's, then a second model,
+             trained on photos corrected in the same way, judges the 7 base features.
 """
 
 from __future__ import annotations
@@ -22,8 +28,9 @@ from pathlib import Path
 
 import numpy as np
 
-from .features import (conjunctiva_features, eye_white_colour, feature_names, find_sclera, red_maxed_out,
-                       sclera_relative_features, sclera_relative_names, top_red_features, top_red_names)
+from .features import (conjunctiva_features, correct_light, eye_white_colour, eye_white_light, feature_names,
+                       find_sclera, red_maxed_out, sclera_relative_features, sclera_relative_names,
+                       top_red_features, top_red_names)
 
 MODEL_PATH = Path(__file__).resolve().parents[2] / "models" / "anemia_model.json"
 BASE_FEATURES = ["RG_mean", "RG_median", "a_mean", "a_median", "a_p10", "a_p90", "b_mean"]
@@ -32,6 +39,8 @@ RANGE_MARGIN = 0.25              # allowed overshoot beyond the training range, 
 WHITE_MARGIN = 0.10              # same for the eye white, except towards yellow (RANGE_MARGIN): re-tinting the
                                  # dataset photos, slight yellow rarely changed the answer, slight green or blue often did
 MAX_RED_MAXED = 0.05             # share of the eyelid with red at maximum; training photos: 0.012 at most
+MAX_TINT = 3.0                   # light correction: largest allowed ratio between the channels' scale factors,
+MAX_EXPOSURE = 3.0               # and largest overall brightening or darkening; beyond that, colours are lost
 _IDX = [feature_names().index(f) for f in BASE_FEATURES]
 
 
@@ -57,6 +66,49 @@ def _widen(lo, hi, margin=RANGE_MARGIN):
 
 
 @dataclass
+class CorrectedModel:
+    """Logistic regression on the 7 base features of light-corrected photos."""
+    reference: np.ndarray         # the study photos' median eye white (B, G, R amounts of light)
+    mean: np.ndarray
+    scale: np.ndarray
+    coef: np.ndarray
+    intercept: float
+    threshold: float
+    info: dict
+
+    def features(self, img_bgr: np.ndarray, mask: np.ndarray) -> np.ndarray | None:
+        white = eye_white_light(img_bgr, mask)
+        return None if white is None else base_features(correct_light(img_bgr, white, self.reference), mask)
+
+    def problem(self, img_bgr: np.ndarray, mask: np.ndarray) -> str:
+        """Why the light can't be corrected, or ""."""
+        white = eye_white_light(img_bgr, mask)
+        if white is None:
+            return "eye white not visible"
+        gain = self.reference / np.maximum(white, 1e-3)
+        if gain.max() / gain.min() > MAX_TINT:
+            return "light too coloured"
+        if gain.mean() > MAX_EXPOSURE:
+            return "too dark"
+        return "too bright" if gain.mean() < 1 / MAX_EXPOSURE else ""
+
+    def probability(self, x: np.ndarray) -> float:
+        return float(1.0 / (1.0 + np.exp(-(((np.asarray(x, float) - self.mean) / self.scale) @ self.coef + self.intercept))))
+
+
+@dataclass
+class Judgement:
+    route: str                    # "direct" | "corrected" | "" (no answer)
+    problem: str                  # what is unlike the study photos ("" on the direct route)
+    probability: float | None = None
+    threshold: float | None = None
+
+    @property
+    def flagged(self) -> bool | None:
+        return None if self.probability is None else self.probability >= self.threshold
+
+
+@dataclass
 class AnemiaModel:
     mean: np.ndarray
     scale: np.ndarray
@@ -68,6 +120,23 @@ class AnemiaModel:
     lo: np.ndarray | None = None    # lowest / highest value of each feature in the training photos
     hi: np.ndarray | None = None
     white: np.ndarray | None = None  # eye-white colour in the training photos: [[a* min, max], [b* min, max]]
+    corrected: CorrectedModel | None = None
+
+    def judge(self, img_bgr: np.ndarray, mask: np.ndarray) -> Judgement | None:
+        """The app's answer for one photo (eyelid.analyse's image and mask). None = no usable eyelid pixels."""
+        x = features(img_bgr, mask)
+        if x is None:
+            return None
+        problem = self.colour_problem(x, img_bgr, mask)
+        if not problem:
+            return Judgement("direct", "", self.probability(x), self.threshold)
+        if "too bright" in problem or self.corrected is None:        # maxed-out red can't be recovered
+            return Judgement("", problem)
+        blocked = self.corrected.problem(img_bgr, mask)
+        if blocked:
+            return Judgement("", blocked)
+        x = self.corrected.features(img_bgr, mask)
+        return Judgement("corrected", problem, self.corrected.probability(x), self.corrected.threshold)
 
     def colour_problem(self, x: np.ndarray, img_bgr: np.ndarray, mask: np.ndarray) -> str:
         """"" if the photo's light and colours are like the training photos', else what is wrong.
@@ -109,7 +178,10 @@ class AnemiaModel:
                                         lo=None if self.lo is None else self.lo.tolist(),
                                         hi=None if self.hi is None else self.hi.tolist(),
                                         white=None if self.white is None else self.white.tolist(),
-                                        threshold=self.threshold, info=self.info), indent=1))
+                                        threshold=self.threshold, info=self.info,
+                                        corrected=None if self.corrected is None else {
+                                            k: v.tolist() if isinstance(v, np.ndarray) else v
+                                            for k, v in vars(self.corrected).items()}), indent=1))
 
     @classmethod
     def load(cls, path: Path = MODEL_PATH) -> "AnemiaModel":
@@ -122,7 +194,9 @@ class AnemiaModel:
         if lo is None or d.get("white") is None:
             raise ValueError("the saved model has no colour ranges; retrain: python -m eval.anemia_india")
         return cls(np.array(d["mean"]), np.array(d["scale"]), np.array(d["coef"]), float(d["intercept"]),
-                   float(d["threshold"]), d.get("info", {}), fill, lo, hi, np.array(d["white"]))
+                   float(d["threshold"]), d.get("info", {}), fill, lo, hi, np.array(d["white"]),
+                   None if d.get("corrected") is None else CorrectedModel(
+                       **{k: np.array(v) if isinstance(v, list) else v for k, v in d["corrected"].items()}))
 
     @classmethod
     def from_sklearn(cls, pipe, threshold: float, info: dict, X=None, whites=None) -> "AnemiaModel":

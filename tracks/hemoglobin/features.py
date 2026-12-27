@@ -120,8 +120,8 @@ def sclera_relative_names() -> list[str]:
 
 # --- light checks (2026-12-15): is the photo's light like the training photos'? ----------------
 
-def eye_white_colour(img_bgr: np.ndarray, conj_mask: np.ndarray, near_px: int = 25) -> tuple[float, float] | None:
-    """Median CIELAB (a*, b*) of the eye white just above the inner eyelid: it should be near neutral, so it
+def eye_white_pixels(img_bgr: np.ndarray, conj_mask: np.ndarray, near_px: int = 25) -> np.ndarray | None:
+    """(N, 3) BGR pixels of the eye white just above the inner eyelid: it should be near neutral, so it
     shows the colour of the light. Takes the brightest 20% there, without find_sclera's "not colourful"
     rule, which would skip exactly the strongly tinted eye whites. None if there is none to look at."""
     m8 = conj_mask.astype(np.uint8)
@@ -135,8 +135,43 @@ def eye_white_colour(img_bgr: np.ndarray, conj_mask: np.ndarray, near_px: int = 
     zone &= a < np.median(a[conj_mask]) - 5                          # clearly less red than the eyelid
     if zone.sum() < 50:
         return None
-    px = _lab(img_bgr[zone & (L >= np.percentile(L[zone], 80))])
-    return float(np.median(px[:, 1])), float(np.median(px[:, 2]))
+    return img_bgr[zone & (L >= np.percentile(L[zone], 80))]
+
+
+def eye_white_colour(img_bgr: np.ndarray, conj_mask: np.ndarray, near_px: int = 25) -> tuple[float, float] | None:
+    """Median CIELAB (a*, b*) of the eye white, or None if it is not visible."""
+    px = eye_white_pixels(img_bgr, conj_mask, near_px)
+    if px is None:
+        return None
+    lab = _lab(px)
+    return float(np.median(lab[:, 1])), float(np.median(lab[:, 2]))
+
+
+# --- light correction (2026-12-27): make the eye white look the same in every photo ------------
+
+_V = np.arange(256) / 255.0
+_LINEAR = np.where(_V <= 0.04045, _V / 12.92, ((_V + 0.055) / 1.055) ** 2.4)   # sRGB value -> amount of light
+
+
+def to_linear(img: np.ndarray) -> np.ndarray:
+    return _LINEAR[img]
+
+
+def from_linear(light: np.ndarray) -> np.ndarray:
+    v = np.clip(light, 0, 1)
+    return (np.where(v <= 0.0031308, v * 12.92, 1.055 * v ** (1 / 2.4) - 0.055) * 255 + 0.5).astype(np.uint8)
+
+
+def eye_white_light(img_bgr: np.ndarray, conj_mask: np.ndarray) -> np.ndarray | None:
+    """The eye white's median B, G, R as amounts of light (0-1), or None if it is not visible."""
+    px = eye_white_pixels(img_bgr, conj_mask)
+    return None if px is None else np.median(to_linear(px), axis=0)
+
+
+def correct_light(img_bgr: np.ndarray, white: np.ndarray, reference: np.ndarray) -> np.ndarray:
+    """Scale each colour channel so this photo's eye white becomes `reference` (both from eye_white_light).
+    Done on amounts of light, because that is what a different lamp changes; it corrects tint and exposure."""
+    return from_linear(to_linear(img_bgr) * (reference / np.maximum(white, 1e-3)))
 
 
 def red_maxed_out(img_bgr: np.ndarray, mask: np.ndarray) -> float:

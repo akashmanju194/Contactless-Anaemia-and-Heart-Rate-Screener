@@ -39,8 +39,8 @@ from sklearn.preprocessing import StandardScaler
 
 from eval.datasets import eyes_defy
 from tracks.hemoglobin import eyelid
-from tracks.hemoglobin.features import eye_white_colour
-from tracks.hemoglobin.model import BASE_FEATURES, FEATURES, AnemiaModel, base_features, features
+from tracks.hemoglobin.features import correct_light, eye_white_colour, eye_white_light
+from tracks.hemoglobin.model import BASE_FEATURES, FEATURES, AnemiaModel, CorrectedModel, base_features, features
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGET_SENS = 0.90
@@ -81,9 +81,37 @@ def cross_validate(X, y, X_extra=None, y_extra=None):
             for k in rows[0]}
 
 
+def corrected_model(photos, y) -> CorrectedModel:
+    """Second model, for photos taken in other light: `photos` = [(image, mask)] of the India people.
+    India only: adding Italy lowered its cross-validated AUC (0.64 -> 0.56)."""
+    whites = [eye_white_light(i, m) for i, m in photos]
+    ref = np.median(whites, axis=0)
+    X = np.array([base_features(correct_light(i, w, ref), m) for (i, m), w in zip(photos, whites)])
+    cv = cross_validate(X, y)
+    pipe = fit(X, y)
+    sc, lr = pipe[-2], pipe[-1]
+    return CorrectedModel(ref, sc.mean_.copy(), sc.scale_.copy(), lr.coef_[0].copy(), float(lr.intercept_[0]),
+                          pick_threshold(X, y, 0), dict(cv_sensitivity=round(cv["sens"][0], 1),
+                                                        cv_specificity=round(cv["spec"][0], 1),
+                                                        cv_auc=round(cv["auc"][0], 2)))
+
+
 def dice(a, b):
     s = a.sum() + b.sum()
     return 2 * np.logical_and(a, b).sum() / s if s else 1.0
+
+
+def save_scores(X, y, X_extra, y_extra) -> None:
+    """One out-of-fold score per person / the cut-off used for them, sorted, for the app's result page: shows
+    how far the two groups overlap. No IDs, ages or photos."""
+    rows = []
+    for k, (tr, te) in enumerate(StratifiedKFold(FOLDS, shuffle=True, random_state=0).split(X, y)):
+        thr = pick_threshold(X[tr], y[tr], k, X_extra, y_extra)
+        p = fit(X[tr], y[tr], X_extra, y_extra).predict_proba(X[te])[:, 1]
+        logit = lambda v: np.log(v / (1 - v))
+        rows += [(int(a), round(float(logit(q) - logit(thr)), 3)) for a, q in zip(y[te], p)]
+    with (ROOT / "results" / "anemia_scores.csv").open("w", newline="") as f:
+        csv.writer(f).writerows([("anemic", "score_minus_cutoff"), *sorted(rows)])
 
 
 def expert_mask(png: Path, shape) -> np.ndarray | None:
@@ -97,6 +125,7 @@ def expert_mask(png: Path, shape) -> np.ndarray | None:
 def main() -> None:
     recs, skipped = eyes_defy.load("india", held_out_ok=True,
                                    purpose="training + person-level CV (user decision 2026-12-13)")
+    photos = []                          # (work-size image, mask) of each person used
     whites_in = []                       # eye-white colours, for the app's light check
     X_auto, X_exp, y, dices, dices_fp, fails, quality = [], [], [], [], [], [], []
     for r in recs:
@@ -110,6 +139,7 @@ def main() -> None:
             fails.append(r.subject)
             continue
         X_auto.append(f_auto)
+        photos.append((res.image, res.mask))
         whites_in.append(eye_white_colour(res.image, res.mask))
         X_exp.append(f_exp)
         y.append(r.anemic)
@@ -150,11 +180,15 @@ def main() -> None:
     thr = pick_threshold(X_auto, y, 0, X_it, y_it)
     final = fit(X_auto, y, X_it, y_it)
     a = results["auto, 13 features, trained on India + Italy (the app)"]
-    AnemiaModel.from_sklearn(final, thr, info=dict(
+    model = AnemiaModel.from_sklearn(final, thr, info=dict(
         trained_on=f"Eyes-defy India {len(y)} people ({int(y.sum())} anemic) + Italy {len(y_it)} "
                    f"({int(y_it.sum())} anemic), auto inner-eyelid region",
         cv_sensitivity=round(a["sens"][0], 1), cv_specificity=round(a["spec"][0], 1),
-        cv_auc=round(a["auc"][0], 2), target_sensitivity=TARGET_SENS), X=np.vstack([X_auto, X_it]), whites=[w for w in whites if w is not None]).save()
+        cv_auc=round(a["auc"][0], 2), target_sensitivity=TARGET_SENS), X=np.vstack([X_auto, X_it]), whites=[w for w in whites if w is not None])
+    model.corrected = corrected_model(photos, y)
+    model.save()
+    print("light-corrected model:", model.corrected.info)
+    save_scores(X_auto, y, X_it, y_it)
     print(f"saved models/anemia_model.json (cut-off {thr:.3f})")
 
     n, na = len(y), int(y.sum())
