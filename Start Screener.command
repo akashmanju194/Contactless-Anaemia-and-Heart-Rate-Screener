@@ -5,4 +5,4 @@ if [[ ! -x .venv/bin/python ]]; then
   echo "Python environment missing. Follow Quick start in README.md."
   exit 1
 fi
-exec .venv/bin/python -m app.screener "$@"
+exec .venv/bin/python -m app "$@"

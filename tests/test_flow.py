@@ -1,80 +1,192 @@
-"""Exercise the interactive application without camera permissions, network or saved media."""
+"""The app from consent to result with a pretend camera, and the local server's locks. No real camera or network."""
+import json
+import time
 import unittest
-from argparse import Namespace
+import urllib.error
+import urllib.request
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import patch, MagicMock
+from threading import Thread
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
 
 import numpy as np
 
-from app import screener
+from app.camera import CameraLoop, Want
+from app.engine import Engine, Eye
+from app.server import make_server
 from tests.test_screener import dummy_model, eye_like
 
 
+def colours(bpm, t, rng, noise=.0015):
+    pulse = .004 * np.sin(2 * np.pi * bpm / 60 * t)
+    return np.array([150, 110, 95]) * (1 + pulse * np.array([.35, 1, .6]) + rng.normal(0, noise, 3))
+
+
+def face(rgb):
+    square = np.array([[200, 100], [440, 100], [440, 380], [200, 380]], np.int32)
+    return SimpleNamespace(mean_rgb=rgb, roi_rgb={"face": rgb}, polygons={"face": square})
+
+
+class PretendCamera:
+    """Stands in for cv2.VideoCapture."""
+    works = True
+
+    def __init__(self, index):
+        self.size = [0, 0]
+
+    def isOpened(self):
+        return self.works
+
+    def set(self, prop, value):
+        self.size[0 if prop == 3 else 1] = int(value)
+
+    def read(self):
+        time.sleep(.01)
+        return True, np.full((self.size[1], self.size[0], 3), 120, np.uint8)
+
+    def release(self):
+        pass
+
+
 class Flow(unittest.TestCase):
-    def setUp(self):
-        self.args = Namespace(only=None, photo=None, camera=0, model=__file__, stability=False)
-        def mock(name, **kw):
-            p = patch(name, **kw)
-            self.addCleanup(p.stop)
-            return p.start()
-        for attr in ('imshow', 'namedWindow', 'destroyAllWindows', 'setMouseCallback'):
-            mock('cv2.' + attr)
-        mock('cv2.getWindowProperty', return_value=1)
-        self.keys = mock('cv2.waitKey')
-        self.camera = mock('cv2.VideoCapture')
-        self.choose = mock('app.start.choose_photo')
-        self.another = mock('app.screener.choose_photo')
-        self.photo = mock('app.screener.eyelid.read_photo', return_value=eye_like()[0])
-        self.screen = mock('app.screener.result_screen', wraps=screener.result_screen)
-        mock('app.screener.AnemiaModel.load', return_value=dummy_model())
+    def engine(self, **kw):
+        e = Engine(dummy_model(), Path(__file__), **kw)
+        self.addCleanup(e.do_quit)
+        return e
 
-    def play(self, keys):
-        self.keys.side_effect = [ord(k) for k in keys]
-        screener.run(self.args)
+    def measure(self, e, bpm, seconds, noise=.0015, missing=()):
+        rng = np.random.default_rng(1)
+        e.heart.hints = []
+        for i in range(int(seconds * 30)):
+            t = i / 30
+            gone = any(a <= t < b for a, b in missing)
+            e.heart.feed(t, None if gone else face(colours(bpm, t, rng, noise)))
+            if e.heart.phase in ("done", "failed"):
+                return t
+        return seconds
 
-    def test_cancel_before_camera(self):
-        self.choose.return_value = None
-        self.play('oq')
-        self.camera.assert_not_called()
-        self.photo.assert_not_called()
+    def test_heart_rate_finishes_early(self):
+        e = self.engine()
+        e.act("begin", {})
+        e.act("heart_start", {})
+        took = self.measure(e, 72, 70)
+        s = e.state()["heart"]
+        self.assertEqual(s["phase"], "done")
+        self.assertAlmostEqual(s["result"]["bpm"], 72, delta=2)
+        self.assertLess(took, 25)
 
-    def test_repeat_and_restart(self):
-        self.choose.return_value = "first.jpg"
-        self.another.side_effect = [None, "second.png"]
-        self.play("o ll .oo  .rq")
-        self.camera.assert_not_called()
-        self.assertEqual([c.args[0] for c in self.photo.call_args_list], ["first.jpg", "second.png"])
-        self.assertEqual(len({id(c.args[1]) for c in self.screen.call_args_list}), 2)
-        self.assertIsNone(self.args.photo)
-        for call in self.screen.call_args_list:
-            eye = call.args[1]
-            self.assertIsNone(eye.lamp_preview)
-            self.assertIsNone(eye.source)
-            self.assertIsNone(eye.preview)
+    def test_looking_away_keeps_the_evidence(self):
+        e = self.engine()
+        e.act("begin", {})
+        e.act("heart_start", {})
+        self.measure(e, 66, 70, missing=[(11, 14)])
+        self.assertEqual(e.heart.phase, "done")
+        self.assertAlmostEqual(e.heart.reading.bpm, 66, delta=3)
 
-    def test_camera_fallback(self):
-        self.camera.return_value.isOpened.return_value = False
-        self.choose.return_value = "fallback.jpg"
-        self.play(" o  .q")
-        self.camera.return_value.read.assert_not_called()
-        self.screen.assert_called_once()
+    def test_no_pulse_gives_no_number_and_can_continue(self):
+        e = self.engine()
+        e.act("begin", {})
+        e.act("heart_start", {})
+        rng = np.random.default_rng(0)
+        e.heart.hints = []
+        for i in range(70 * 30):
+            e.heart.feed(i / 30, face(np.array([150, 110, 95]) * (1 + rng.normal(0, .003, 3))))
+        s = e.state()["heart"]
+        self.assertEqual(s["phase"], "failed")
+        self.assertIsNone(s["result"])
+        self.assertTrue(s["why"])
+        kept = e.heart.acc.seconds
+        e.act("heart_more", {})
+        self.assertEqual(e.heart.phase, "waiting")
+        self.assertGreater(e.heart.acc.s.max_sec, kept)
 
-    def test_webcam_burst(self):
-        self.camera.return_value.release.side_effect = lambda: setattr(self.camera.return_value.isOpened, "return_value", False)
-        self.camera.return_value.read.return_value = (True, np.tile(eye_like()[0], (2, 2, 1)))
-        with patch("app.screener.guide_box", return_value=(0, 0, 512, 360)):
-            self.play(" s " + "." * screener.BURST_FRAMES + " .q")
-        self.screen.assert_called_once()
-        self.camera.return_value.release.assert_called_once()
+    def test_waits_for_a_face(self):
+        e = self.engine()
+        e.act("begin", {})
+        e.act("heart_start", {})
+        for i in range(90):
+            e.heart.feed(i / 30, None)
+        self.assertEqual(e.heart.phase, "waiting")
 
-    def test_probe_suppresses_unstable_score(self):
-        m = dummy_model()
-        with patch.object(m, "probability", side_effect=[.8, .1]):
-            eye = screener.check_eyelid([eye_like()[0]], m, stability=True)
-        self.assertIsNone(eye.at_risk)
-        self.assertIsNone(eye.probability)
-        self.assertIn("retake", screener.advice(eye)[0])
+    def test_photo_to_result_and_clear(self):
+        e = self.engine()
+        e.act("begin", {})
+        e.act("go", {"step": "eye"})
+        e.photo(eye_like()[0])
+        self.assertEqual(e.state()["eye"]["phase"], "confirm")
+        self.assertTrue(e.picture("outline").startswith(b"\xff\xd8"))
+        e.act("eye_lamps", {})
+        self.assertEqual(len(e.state()["eye"]["lamps"]), 4)
+        e.act("eye_accept", {})
+        s = e.state()
+        self.assertEqual((s["step"], s["eye"]["outcome"]["flagged"]), ("result", True))
+        self.assertIsNone(e.eye.picture)                       # pictures are dropped once used
+        self.assertIsNone(e.eye.outcome.result)
+        self.assertIsNone(e.picture("outline"))
+        e.act("restart", {})
+        self.assertIsNone(e.state()["eye"]["outcome"])
+
+    def test_not_found_asks_for_a_box(self):
+        e = self.engine()
+        e.act("begin", {})
+        e.act("go", {"step": "eye"})
+        plain = np.clip(np.random.default_rng(0).normal(130, 60, (480, 640, 3)), 0, 255).astype(np.uint8)
+        with patch("tracks.hemoglobin.finder.find", return_value=None):
+            e.photo(plain)
+        self.assertEqual(e.eye.phase, "draw")
+        e.act("eye_box", dict(x=.3, y=.3, w=.001, h=.001))
+        self.assertIn("too small", e.eye.message)
+
+    def test_eyelid_picture_is_taken_by_itself(self):
+        eye = Eye()
+        with patch("tracks.hemoglobin.finder.find", return_value=None):
+            for i in range(4):
+                eye.look(i * .2, np.pad(eye_like(seed=i)[0], ((90, 90), (128, 128), (0, 0)), mode="edge"))
+        self.assertEqual(len(eye.good), 4)
+
+    def test_camera_reopens_when_the_step_changes(self):
+        """A frame still being read for the old step must not make the app think the new one is open."""
+        loop = CameraLoop()
+        with patch("cv2.VideoCapture", PretendCamera):
+            Thread(target=loop.run, daemon=True).start()
+            for size in ((640, 480), (1920, 1080), (640, 480), (1920, 1080)):
+                loop.want(Want("camera", 0, size))
+                got = loop.latest(-1, 3)
+                self.assertEqual(got[2].shape[:2], size[::-1])
+            loop.stop()
+
+    def test_missing_camera_is_reported(self):
+        loop = CameraLoop()
+        with patch("cv2.VideoCapture", type("Broken", (PretendCamera,), {"works": False})):
+            Thread(target=loop.run, daemon=True).start()
+            loop.want(Want("camera"))
+            time.sleep(.4)
+            self.assertEqual(loop.status, "unavailable")
+            loop.stop()
+
+    def test_server_locks(self):
+        e = self.engine()
+        server, url = make_server(e)
+        Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        base, key = url.split("/?k=")
+
+        def code(path, data=None, **headers):
+            try:
+                with urllib.request.urlopen(urllib.request.Request(base + path, data, headers), timeout=5) as r:
+                    return r.status
+            except urllib.error.HTTPError as err:
+                return err.code
+        self.assertEqual(code("/state"), 403)
+        self.assertEqual(code("/state", **{"X-Key": key}), 200)
+        self.assertEqual(code("/state", **{"X-Key": key, "Host": "evil.example"}), 403)
+        self.assertEqual(code(f"/act?k={key}", b"{}"), 403)     # the key in the address is not enough to act
+        self.assertEqual(code("/act", json.dumps({"action": "begin"}).encode(), **{"X-Key": key}), 200)
+        self.assertEqual(code("/act", json.dumps({"action": "nonsense"}).encode(), **{"X-Key": key}), 400)
+        self.assertEqual(code("/photo", b"not a photo", **{"X-Key": key}), 200)
+        self.assertIn("could not be opened", e.eye.message)
+        self.assertEqual(code("/../app/engine.py", **{"X-Key": key}), 404)
 
     def test_trace_and_replay(self):
         from eval.live_trace import LiveTrace

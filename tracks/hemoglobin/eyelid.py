@@ -17,6 +17,7 @@ is usually larger than an expert would draw.
 
 Quality (webcam): "Please retake" if the photo is too dark, too blurry, or no
 clear red region is found.
+Since 2026-12-27 a small learned finder (finder.py) looks first; the colour rules are the fallback.
 """
 
 from __future__ import annotations
@@ -25,6 +26,8 @@ from dataclasses import dataclass
 
 import cv2
 import numpy as np
+
+from . import finder
 
 WORK_WIDTH = 320                 # every photo is analysed at this width
 MIN_BRIGHTNESS = 60              # mean L* (0-255 scale) of the photo; below = too dark
@@ -40,17 +43,28 @@ MIN_RED_INDEX = 15.0             # region's mean red index (a* - b*/2); below = 
                                  # red patches on 60 ordinary faces: nearly all below 14.
 MIN_BOX_FILL = 0.15              # hand-drawn box: the eyelid found must fill at least this much of it
 LOCATE_SIZE = 800                # wider photos: the eyelid is searched for on a copy this big
+WIDE = 0.45                      # an eyelid narrower than this share of the picture = a wide photo, so crop first
+CLOSE_UP = 0.20                  # the whole-picture colour split worked and the finder's box is narrower than this:
+                                 # it is a close-up like the study photos (99% of those), so use the whole picture
+MIN_EYELID_PX = 55               # an eyelid narrower than this has too few pixels to measure: come closer
 MIN_RED_CONTRAST = 6.0           # region's mean a* minus the rest's (8-bit a*); below = no clear eyelid
 
 
 def read_photo(path) -> np.ndarray | None:
-    """Read a photo file as sRGB, full size, rotated upright; None if unreadable. iPhones store photos in the
-    wider "Display P3" colour space, which OpenCV ignores (reds then read too weak), so convert those."""
-    img = cv2.imread(str(path))
+    """Read a photo file as sRGB, full size, rotated upright; None if unreadable."""
+    with open(path, "rb") as f:
+        return decode_photo(f.read())
+
+
+def decode_photo(data: bytes) -> np.ndarray | None:
+    """Like read_photo, for a photo already in memory. iPhones store photos in the wider "Display P3"
+    colour space, which OpenCV ignores (reds then read too weak), so convert those."""
+    if not data:
+        return None
+    img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
     if img is None:
         return None
-    with open(path, "rb") as f:
-        head = f.read(200_000)
+    head = data[:200_000]
     if b"ICC_PROFILE" not in head or not (b"Display P3" in head or "Display P3".encode("utf-16-be") in head):
         return img
     v = np.arange(256) / 255.0                                       # same tone curve in both spaces
@@ -209,13 +223,38 @@ def analyse(img_bgr: np.ndarray, check_quality: bool = True, box=None) -> Eyelid
         crop, b = crop_around(img_bgr, box)
         return _analyse_crop(crop, b)
     res = _analyse_whole(img_bgr, check_quality)
-    if not check_quality or res.ok or res.reason != NOT_FOUND:
+    if not check_quality:
+        return res
+    wide, found = search(img_bgr)
+    if wide.ok and not (res.ok and found[2] < CLOSE_UP * img_bgr.shape[1]):
+        return wide
+    if res.ok or res.reason == "too dark":
+        return res
+    if wide.reason == "far":
+        return wide
+    if res.reason != NOT_FOUND:
         return res
     found = locate_eyelid(img_bgr)
     if found is None:
         return res
     crop, _ = crop_around(img_bgr, found)
     return _analyse_crop(crop, None)
+
+
+def search(img_bgr: np.ndarray) -> tuple[EyelidResult, tuple[int, int, int, int] | None]:
+    """Wide photo or webcam frame: (result, box) of the eyelid the learned finder sees. box = None and
+    reason NOT_FOUND if it sees none, or if the eyelid fills the picture (then use the whole of it)."""
+    found = finder.find(img_bgr) if finder.available() else None
+    if found is None or found[0][2] > WIDE * img_bgr.shape[1]:
+        return EyelidResult(False, NOT_FOUND, np.zeros((1, 1), bool), img_bgr[:1, :1], 0.0, 0.0, 0.0, 0.0), None
+    box = found[0]
+    crop, inner = crop_around(img_bgr, box)
+    res = _analyse_crop(crop, None)
+    if not res.ok and res.reason == NOT_FOUND:
+        res = _analyse_crop(crop, inner)          # the colour split went elsewhere in the crop: look inside the box
+    if box[2] < MIN_EYELID_PX:
+        res.ok, res.reason = False, "far"
+    return res, box
 
 
 def _measure(img):

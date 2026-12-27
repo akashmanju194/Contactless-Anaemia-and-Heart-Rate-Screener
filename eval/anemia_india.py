@@ -101,17 +101,16 @@ def dice(a, b):
     return 2 * np.logical_and(a, b).sum() / s if s else 1.0
 
 
-def save_scores(X, y, X_extra, y_extra) -> None:
+def oof_scores(X, y, X_extra=None, y_extra=None) -> list[tuple[int, float]]:
     """One out-of-fold score per person / the cut-off used for them, sorted, for the app's result page: shows
     how far the two groups overlap. No IDs, ages or photos."""
+    logit = lambda v: np.log(v / (1 - v))
     rows = []
     for k, (tr, te) in enumerate(StratifiedKFold(FOLDS, shuffle=True, random_state=0).split(X, y)):
         thr = pick_threshold(X[tr], y[tr], k, X_extra, y_extra)
         p = fit(X[tr], y[tr], X_extra, y_extra).predict_proba(X[te])[:, 1]
-        logit = lambda v: np.log(v / (1 - v))
         rows += [(int(a), round(float(logit(q) - logit(thr)), 3)) for a, q in zip(y[te], p)]
-    with (ROOT / "results" / "anemia_scores.csv").open("w", newline="") as f:
-        csv.writer(f).writerows([("anemic", "score_minus_cutoff"), *sorted(rows)])
+    return sorted(rows)
 
 
 def expert_mask(png: Path, shape) -> np.ndarray | None:
@@ -188,7 +187,11 @@ def main() -> None:
     model.corrected = corrected_model(photos, y)
     model.save()
     print("light-corrected model:", model.corrected.info)
-    save_scores(X_auto, y, X_it, y_it)
+    Xc = np.array([model.corrected.features(i, m) for i, m in photos])
+    with (ROOT / "results" / "anemia_scores.csv").open("w", newline="") as f:
+        csv.writer(f).writerows([("route", "anemic", "score_minus_cutoff"),
+                                 *(("direct", *r) for r in oof_scores(X_auto, y, X_it, y_it)),
+                                 *(("corrected", *r) for r in oof_scores(Xc, y))])
     print(f"saved models/anemia_model.json (cut-off {thr:.3f})")
 
     n, na = len(y), int(y.sum())

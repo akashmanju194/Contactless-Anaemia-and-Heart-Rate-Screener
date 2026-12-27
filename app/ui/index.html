@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pulse and eyelid screener</title>
+<link rel="icon" href="/icon.svg">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+
+<main class="canvas" id="canvas">
+
+  <section class="sheet sheet-consent" data-step="consent" aria-labelledby="h-consent">
+    <div class="consent-text">
+      <h1 id="h-consent" tabindex="-1">Your pulse and the colour of one eyelid, read by a camera.</h1>
+      <div class="consent-ask">
+        <p>Allow about two minutes. Sit facing a window or a lamp. You will hold still for the first part and pull down one lower eyelid for the second.</p>
+        <p class="actions">
+          <button class="key" data-do="begin">I agree, start</button>
+        </p>
+        <p class="quiet-actions" id="replay-offer" hidden>
+          <button class="text" data-do="begin-replay">Show it on a recorded study video instead</button>
+        </p>
+        <p class="problem" id="setup-problem" role="alert" hidden></p>
+      </div>
+      <aside class="margin" aria-label="Before you agree">
+        <p>This is a screening tool, not a diagnosis. It can be wrong in both directions. Don’t start, stop or change any treatment because of it.</p>
+        <p>Pictures stay in this computer’s memory while you use them and are then dropped. Nothing is saved or sent anywhere.</p>
+      </aside>
+    </div>
+    <figure class="example" id="example" hidden>
+      <div class="plot" id="example-plot"></div>
+      <figcaption id="example-note"></figcaption>
+    </figure>
+  </section>
+
+  <section class="sheet sheet-heart" data-step="heart" aria-labelledby="heart-says">
+    <div class="viewer">
+      <div class="picture" id="heart-picture">
+        <img id="heart-frame" alt="Live camera picture of you, with the measured skin areas outlined" hidden>
+        <p class="picture-note" id="heart-note">Opening the camera</p>
+      </div>
+      <dl class="checks" id="checks">
+        <div><dt>Face</dt><dd data-check="face">not seen yet</dd></div>
+        <div><dt>Light</dt><dd data-check="light">not seen yet</dd></div>
+        <div><dt>Distance</dt><dd data-check="distance">not seen yet</dd></div>
+        <div><dt>Stillness</dt><dd data-check="still">not seen yet</dd></div>
+      </dl>
+      <p class="quiet-actions"><button class="text" data-do="switch_camera" id="switch-heart">Use another camera</button></p>
+    </div>
+
+    <div class="reading">
+      <div class="says">
+        <h1 id="heart-says" tabindex="-1" aria-live="polite">Sit comfortably and look at the camera.</h1>
+        <p id="heart-detail"></p>
+        <p class="actions" id="heart-actions"></p>
+      </div>
+      <button class="dial" id="dial" data-do="dial">
+        <svg id="dial-ticks" viewBox="-60 -60 120 120" aria-hidden="true"></svg>
+        <span id="dial-label">Start</span>
+      </button>
+      <figure class="evidence">
+        <div class="plot" id="heart-plot" role="img" aria-label="Heart-rate readings so far"></div>
+        <figcaption id="heart-caption">Each dash will be what one 8-second stretch of video suggests. They scatter when the signal is poor and line up at your pulse when it is good.</figcaption>
+      </figure>
+    </div>
+  </section>
+
+  <section class="sheet sheet-eye" data-step="eye" aria-labelledby="eye-says">
+    <div class="eye-viewer">
+      <div class="picture" id="eye-picture">
+        <img id="eye-frame" alt="" hidden>
+        <div class="found" id="eye-found" hidden></div>
+        <div class="drawn" id="eye-drawn" tabindex="0" role="application" aria-label="Box around the inner eyelid. Arrow keys move it, Shift and arrow keys resize it, Enter uses it." hidden></div>
+        <p class="picture-note" id="eye-note">Opening the camera</p>
+      </div>
+      <details class="lamps" id="lamps" hidden>
+        <summary>See what other light would do to this answer</summary>
+        <div class="lamp-row" id="lamp-row"><p>Working it out.</p></div>
+        <p class="aside">Imitated light on the same picture. These are never used for your result.</p>
+      </details>
+    </div>
+    <div class="eye-side">
+      <h1 id="eye-says" tabindex="-1" aria-live="polite">Pull your lower eyelid down and look up.</h1>
+      <p id="eye-detail"></p>
+      <ol class="held" id="eye-held" aria-label="Clear views so far"></ol>
+      <p class="actions" id="eye-actions"></p>
+      <fieldset class="switch" id="eye-source">
+        <legend>Picture from</legend>
+        <label><input type="radio" name="source" value="camera"><span>This camera</span></label>
+        <label><input type="radio" name="source" value="photo"><span>A photo file</span></label>
+      </fieldset>
+      <p class="aside" id="eye-aside"></p>
+      <input type="file" id="file" accept="image/jpeg,image/png,image/heic,.jpg,.jpeg,.png,.heic" hidden>
+    </div>
+  </section>
+
+  <section class="sheet sheet-result" data-step="result" aria-labelledby="h-result">
+    <h1 id="h-result" tabindex="-1">What the camera found</h1>
+    <div class="row">
+      <h2>Heart rate</h2>
+      <div class="value" id="r-heart"></div>
+      <div class="margin" id="r-heart-note"></div>
+    </div>
+    <div class="row">
+      <h2>Eyelid colour</h2>
+      <div class="value" id="r-eye"></div>
+      <div class="margin" id="r-eye-note"></div>
+    </div>
+    <div class="closing">
+      <p>This is a screening tool, not a diagnosis. If you feel unwell, very tired or breathless, see a doctor whatever it says here.</p>
+      <p class="actions"><button class="key" data-do="restart">Finish and clear</button></p>
+    </div>
+  </section>
+
+</main>
+
+<nav class="rail" aria-label="Steps">
+  <ol id="rail">
+    <li><button data-go="consent" disabled>Consent</button></li>
+    <li><button data-go="heart" disabled>Heart rate</button><span id="rail-heart"></span></li>
+    <li><button data-go="eye" disabled>Eyelid</button><span id="rail-eye"></span></li>
+    <li><button data-go="result" disabled>Result</button></li>
+  </ol>
+  <i id="needle" aria-hidden="true"></i>
+  <p id="replay-flag" hidden>Recorded study video, not a live person</p>
+  <button class="text" data-do="quit">Close the app</button>
+</nav>
+
+<div class="gone" id="gone" role="alert" hidden>
+  <h1>The app has stopped.</h1>
+  <p>Open Start Screener on the desktop to begin again. Nothing from this session was kept.</p>
+</div>
+
+<script src="/app.js" defer></script>
+</body>
+</html>

@@ -5,10 +5,12 @@
 
 from __future__ import annotations
 
+from unittest.mock import patch
+
 import numpy as np
 
-from app.screener import BoxDrawer, EyelidOutcome, advice, check_eyelid, check_photo_file, hr_text, result_screen
-from tracks.heart_rate.measurement import combine
+from app.checks import check_picture, judge_looks, lamp_test
+from tracks.hemoglobin import eyelid
 from tracks.hemoglobin.model import FEATURES, AnemiaModel
 
 
@@ -31,43 +33,33 @@ def eye_like(seed=0, gain=1.0, blur=False):
     return [np.clip(img * gain, 0, 255).astype(np.uint8)] * 3
 
 
-def test_hr_unreliable_says_retry():
-    good = combine([72, 73, 72, 71, 72, 73] * 3, [True] * 18)
-    assert hr_text(good) == ("72 BPM", True)
-    few = combine([72, 140, 60], [True, False, False])
-    assert hr_text(few) == ("Please retry", False)
-    low = combine([60, 90, 120, 75, 100, 65, 110, 80, 95, 70], [True] * 4 + [False] * 6)  # low confidence
-    assert low.confidence == "low" and hr_text(low)[0] == "Please retry"
-
-
 def test_eyelid_quality_checks():
     m = dummy_model()
-    ok = check_eyelid(eye_like(), m)
-    print(f"  clear photo -> ok={ok.ok} {ok.reason}")
-    assert ok.ok and ok.probability is not None
-    for name, crops, expect in (("dark", eye_like(gain=0.2), "too dark"), ("blurry", eye_like(blur=True), "blurry")):
-        out = check_eyelid(crops, m)
-        print(f"  {name} photo -> {out.reason}")
+    ok = check_picture(eye_like()[0], m)
+    assert ok.ok and ok.flagged is True and ok.route == "direct"
+    assert ok.outline().shape[2] == 3 and len(lamp_test(ok, m)) == 4
+    for img, expect in ((eye_like(gain=0.2)[0], "too dark"), (eye_like(blur=True)[0], "blurry"), (None, "unreadable"),
+                        (np.zeros((20, 20, 3), np.uint8), "too small")):
+        out = check_picture(img, m)
+        print(f"  -> {out.reason}")
         assert not out.ok and out.reason == expect
 
 
-def test_photo_file():
-    """Eyelid check from a photo file (as from a phone); unreadable files get a clear message."""
-    import tempfile
-    from pathlib import Path
-
+def test_photo_from_memory():
     import cv2
-    m = dummy_model()
-    with tempfile.TemporaryDirectory() as d:
-        good, bad = Path(d) / "eye.jpg", Path(d) / "eye.heic"
-        cv2.imwrite(str(good), eye_like()[0])            # the test makes its own fake photo
-        bad.write_bytes(b"not an image")
-        out = check_photo_file(str(good), m)
-        print(f"  photo file -> ok={out.ok}")
-        assert out.ok and out.probability is not None
-        out = check_photo_file(str(bad), m)
-        print(f"  unreadable file -> {out.reason}")
-        assert not out.ok and "could not read" in out.reason
+    data = cv2.imencode(".jpg", eye_like()[0])[1].tobytes()
+    assert eyelid.decode_photo(data).shape == (360, 512, 3)
+    assert eyelid.decode_photo(b"not an image") is None and eyelid.decode_photo(b"") is None
+
+
+def test_frames_that_disagree_give_no_answer():
+    """Webcam: several frames of one eyelid. A split vote is reported as such, not hidden."""
+    m, looks = dummy_model(), [eyelid.analyse(eye_like(seed=i)[0]) for i in range(4)]
+    with patch.object(m, "probability", side_effect=[.9, .8, .2, .1]):
+        split = judge_looks(looks, m)
+    assert split.ok and split.flagged is None and split.problem == "frames disagree"
+    with patch.object(m, "probability", side_effect=[.9, .8, .7, .1]):
+        assert judge_looks(looks, m).flagged is True
 
 
 def test_sclera_features():
@@ -112,16 +104,6 @@ def test_wide_warm_photo():
     assert not eyelid.analyse(plain).ok
 
 
-def test_box_drawer():
-    import cv2
-    d = BoxDrawer()
-    d.on_mouse(cv2.EVENT_LBUTTONDOWN, 200, 150)
-    d.on_mouse(cv2.EVENT_MOUSEMOVE, 120, 90)
-    assert d.take() is None                                              # still dragging
-    d.on_mouse(cv2.EVENT_LBUTTONUP, 100, 80)
-    assert d.take() == (100, 80, 100, 70) and d.take() is None
-
-
 def test_box_trusts_the_user():
     """A pale, shadowed eyelid is refused automatically but used when the user boxes it."""
     import cv2
@@ -131,7 +113,8 @@ def test_box_trusts_the_user():
     cv2.ellipse(img, (480, 330), (110, 75), 0, 0, 360, (92, 98, 150), -1)        # pale inner eyelid
     cv2.ellipse(img, (480, 305), (108, 62), 0, 0, 360, (150, 175, 180), -1)      # eye white
     img = np.clip(img + np.random.default_rng(2).normal(0, 8, img.shape), 0, 255).astype(np.uint8)
-    assert not eyelid.analyse(img).ok
+    with patch("tracks.hemoglobin.finder.find", return_value=None):              # the learned finder may well see it
+        assert not eyelid.analyse(img).ok
     r = eyelid.analyse(img, box=(370, 350, 220, 60))
     b, g, red = r.image[r.mask].mean(axis=0)
     print(f"  boxed pale lid -> ok={r.ok} {r.reason}, mean R/G {red / g:.2f} (lid 1.53, skin 1.30)")
@@ -147,35 +130,43 @@ def light_model():
     return m
 
 
-def test_unreliable_light_gives_no_score():
-    """Tinted or overexposed photos -> "retake", never a blood-test or "Looks fine" answer."""
+def corrected_model():
+    from tracks.hemoglobin.model import CorrectedModel
+    return CorrectedModel(np.array([.73, .58, .58]), np.zeros(7), np.ones(7), np.zeros(7), 0.0, 0.5, {})
+
+
+def test_unusual_light():
+    """Tinted photo: corrected with the eye white if that model is there, otherwise no answer.
+    Overexposed eyelid: never an answer, its colour is gone."""
     m, good = light_model(), eye_like()[0].astype(np.float32)
     good[60:170] += (12, -3, 0)                                           # slightly bluish eye white, as in training
-    cases = {"": (1, 1, 1), "light too yellow": (0.75, 1, 1), "light too green": (0.95, 1.08, 0.95),
-             "too bright + light too yellow": (1, 1, 1.3)}
-    for expect, gain in cases.items():
-        out = check_eyelid([np.clip(good * gain, 0, 255).astype(np.uint8)], m)
-        print(f"  BGR gain {gain} -> {out.light or 'light ok'}: {advice(out)[0]}")
-        assert out.ok and out.light == expect
-        assert (out.probability is None) == bool(expect) and ("retake" in advice(out)[0]) == bool(expect)
-        result_screen(None, out)
+    tinted = np.clip(good * (0.75, 1, 1), 0, 255).astype(np.uint8)
+    burnt = np.clip(good * (1, 1, 1.3), 0, 255).astype(np.uint8)
+    assert check_picture(good.astype(np.uint8), m).route == "direct"
+    refused = check_picture(tinted, m)
+    assert refused.ok and refused.flagged is None and refused.problem == "light too yellow"
+    m.corrected = corrected_model()
+    fixed = check_picture(tinted, m)
+    assert fixed.route == "corrected" and fixed.flagged is not None
+    assert check_picture(burnt, m).flagged is None
 
 
-def test_advice_and_result_screen():
-    assert "blood test" in advice(EyelidOutcome(True, "", 0.8, True))[0]
-    assert "still possible" in advice(EyelidOutcome(True, "", 0.1, False))[0]
-    assert "retake" in advice(None)[0]
-    img = result_screen(combine([72] * 18, [True] * 18), EyelidOutcome(True, "", 0.8, True))
-    assert img.shape == (520, 860, 3)
+def test_correction_undoes_a_lamp():
+    """The same eyelid under two lamps gives nearly the same features once corrected."""
+    from tracks.hemoglobin.features import from_linear, to_linear
+    c, r = corrected_model(), eyelid.analyse(eye_like()[0])
+    lamp = from_linear(to_linear(r.image) * np.array([.6, .95, 1.0]))
+    a, b = c.features(r.image, r.mask), c.features(lamp, r.mask)
+    assert abs(a - b)[2:].max() < 2.5 and abs(a - b)[:2].max() < 0.15, (a, b)
 
 
 def test_no_photo_is_saved():
     """The app must never write images: no imwrite / VideoWriter / np.save in the app or eyelid code."""
     from pathlib import Path
     root = Path(__file__).resolve().parents[1]
-    for f in ("app/screener.py", "tracks/hemoglobin/eyelid.py", "tracks/hemoglobin/model.py"):
+    for f in ("app/engine.py", "app/server.py", "app/camera.py", "app/checks.py", "tracks/hemoglobin/eyelid.py", "tracks/hemoglobin/finder.py"):
         src = (root / f).read_text()
-        for bad in ("imwrite", "VideoWriter", "np.save", "savez"):
+        for bad in ("imwrite", "VideoWriter", "np.save", "savez", "write_bytes", "write_text"):
             assert bad not in src, f"{f} contains {bad}"
 
 

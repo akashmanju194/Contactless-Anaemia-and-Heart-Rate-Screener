@@ -58,7 +58,7 @@ def spoil(t, rgb, rng, noise=0.0, half=False, away=False):
 
 
 def old_rule(t, rgb):
-    """The rule in app/screener.py before 27 December 2026: ten-second windows, one per second, each judged
+    """The app's rule before 27 December 2026: ten-second windows, one per second, each judged
     alone. Same steps as HeartRateEstimator.estimate(), on arrays (tests/test_accumulate.py compares them)."""
     est = HeartRateEstimator(agreement_bpm=5.0)
     bpms, ok, last, begin, face_t = [], [], t[0], t[0], None

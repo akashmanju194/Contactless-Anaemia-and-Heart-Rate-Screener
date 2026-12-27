@@ -2,9 +2,11 @@
 import csv
 from collections import defaultdict
 
-from app.screener import SHOW_CONFIDENCE
 from eval.replay import apply_policy, measurements, region_results, score
 from eval.tune_hr import ROOT, CHOICE, load_choice, recordings
+
+
+SHOW_CONFIDENCE = ("high", "medium")     # the app's old rule; the current one is eval/accumulate_hr.py
 
 
 def main():
