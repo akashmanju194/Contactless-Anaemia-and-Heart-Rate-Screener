@@ -197,12 +197,14 @@ h1:focus { outline: none; }
   .sheet-eye .picture { height: 56vw; }
   .rail { gap: 14px; }
   .rail li span { display: none; }
+  #replay-flag { position: fixed; top: 0; right: 0; z-index: 1; background: var(--ink); color: #dfe7e1; }
 }
 @media (max-width: 640px) {
   .consent-ask, .consent-text .margin { grid-column: 1 / -1; }
   .reading { grid-template-columns: 1fr; }
   .dial { margin-top: 16px; }
   .rail { font-size: 15px; }
+  .rail ol { gap: 14px; }
   .rail > .text { display: none; }
   .lamp-row { flex-wrap: wrap; }
   .lamp-row figure { flex: 1 1 40%; }

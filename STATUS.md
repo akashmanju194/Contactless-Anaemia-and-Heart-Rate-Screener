@@ -1,15 +1,24 @@
-# Contactless screener · 27 December 2026
+# Contactless screener, 27 December 2026
 
-The integrated offline prototype is ready for rehearsal. Open **Start Screener.command**. Press Space to consent and use the camera or O for a local photo only. O also changes photos, B adjusts the outline, L simulates lighting at the preview, R restarts from the result and Q quits. No images or results are saved by the integrated app. Separate live logging is opt-in.
+The screener is now a local app with its own interface. Open **Start Screener.command**. The old OpenCV windows are gone.
+
+## Why it failed in good light, and what changed
+
+| Problem | Cause | Now |
+|---|---|---|
+| Heart rate: 30 s, then "Please retry" | Each second was judged alone and 40% had to be strong. In four December sessions on this webcam 4 to 18% were | Evidence adds up over the recording. Stops when sure, can continue past 60 s. Correct at webcam-like noise: 72% of attempts (old rule 26%), [held-out patients](results/hr_accumulate.md) |
+| Eyelid: daylight photos refused | The light check only accepted light like the study lamp (0% of simulated cool daylight) | Light is corrected using the eye white, with its own model: 100% answered, [cross-validated](results/eyelid_light.md) |
+| Eyelid: not found | A colour rule found 23% of eyelids in half-face photos | Small learned finder: 100% close up, 84% far away, [test photos](results/eyelid_finder.md) |
 
 ## Evidence
 
-- [Heart rate](results/screening_hr.md) — 29 MCD recordings from held-out patients, 157 eligible attempts. The screener displayed 61.8%. Of displayed readings, 96.9% were within 5 BPM and mean absolute error was 1.7 BPM. Across all attempts 59.9% were within 5 BPM. Few high-rate recordings, unreliable above 105 BPM. No skin-tone labels.
-- [Anemia](results/anemia_india.md) — 93 Indian participants, 66 anemic. Repeated person-level cross-validation, with Italy added only to training. Sensitivity 88.6%, specificity 33.3%, AUC 0.68, 82% flagged. Model selection reused these participants. No independent Indian test set. No diagnosis or reassurance from the lower classification.
-- [Hemoglobin](results/robustness.md) — India-only five-fold cross-validation. Ridge and random forest each had 1.38 g/dL mean absolute error. Mean interval widths were 7.02 and 7.19 g/dL. The app withholds numerical Hb.
-- [Lighting](results/light_test.md) — simulation on 213 training images. Optional `--stability` reduced changed dim-light decisions from 30/182 to 12/154 accepted, but accepted only 142/213 originals and no 1.3x brightened images. Default settings unchanged. Manual outlines still require human verification.
-- [Rehearsal](DEMO.md) — camera-free checks and a recorded UBFC input with an unrelated study photo. No claim of live performance.
+- **Heart rate:** 29 held-out recordings, 116 attempts. A number in 86%, 94% of those within 5 BPM, mean error 3.2 BPM. "High" readings 98% right, "approximate" ones 64% (11 cases). Weak above 105 BPM.
+- **Anemia:** 93 people in India, cross-validation by person, no independent Indian test set. Sensitivity 88.6%, specificity 33.3%, AUC 0.68. Light-corrected route: 89.1%, 19.6%, 0.64.
+- **Hemoglobin number:** still withheld, range about 7 g/dL wide.
+- 42 automatic tests pass. The full flow was run in a browser with a recorded face and with a simulated webcam.
 
-## Remaining evidence
+## Not done yet
 
-Run the integrated flow with consent and concurrent oximeter readings. Validate against independent paired phone photos and lab Hb, including varied devices, lighting and documented skin tones. Characterize unusable sclera references and evaluate alternative illumination before enabling any fallback. No reliable automated anatomical verification or pigmentation-specific validation yet.
+- **No test on the real webcam.** Only the user can do this (macOS camera permission). Noise and light results are simulations.
+- No oximeter or blood-test comparison. No skin-tone labels.
+- Laptop cameras wash out colour, so the eyelid check flags nearly everyone on webcam pictures. A phone photo is fairer.

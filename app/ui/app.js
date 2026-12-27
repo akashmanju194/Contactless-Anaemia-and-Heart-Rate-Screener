@@ -302,11 +302,11 @@ function renderEye(s) {
 }
 
 /* ------------------------------------------------ result */
-function peoplePlot(holder, scores, mine) {
+function peoplePlot(holder, scores, mine, who) {
   const plot = document.createElement("div"), w = holder.clientWidth || 600, h = 116;
   plot.className = "plot";
   const lo = Math.min(-3, mine - .3), hi = Math.max(3, mine + .3), left = 128, x = (v) => left + (Math.max(lo, Math.min(hi, v)) - lo) / (hi - lo) * (w - left - 8);
-  const svg = make("svg", { viewBox: `0 0 ${w} ${h}`, role: "img", "aria-label": "Study participants with and without anemia by score. The two groups overlap widely. Your score is marked." });
+  const svg = make("svg", { viewBox: `0 0 ${w} ${h}`, role: "img", "aria-label": "Study participants with and without anemia by score. The two groups overlap widely. The new score is marked." });
   [["With anemia", 1, 26], ["Without", 0, 62]].forEach(([name, group, y]) => {
     svg.append(make("text", { class: "group", x: 0, y: y + 15 }, name));
     scores.filter((s) => s[0] === group).forEach((s) => svg.append(make("line", { class: "person", x1: x(s[1]), x2: x(s[1]), y1: y, y2: y + 22 })));
@@ -314,7 +314,7 @@ function peoplePlot(holder, scores, mine) {
   svg.append(make("line", { class: "cut", x1: x(0), x2: x(0), y1: 20, y2: 92 }));
   svg.append(make("text", { x: x(0) + 8, y: 110 }, "flagged"), make("text", { x: x(0) - 8, y: 110, "text-anchor": "end" }, "not flagged"));
   const near = x(mine) > w - 60;
-  svg.append(make("line", { class: "you", x1: x(mine), x2: x(mine), y1: 14, y2: 92 }), make("text", { class: "you-label", x: x(mine) + (near ? -6 : 6), y: 14, "text-anchor": near ? "end" : "start" }, "you"));
+  svg.append(make("line", { class: "you", x1: x(mine), x2: x(mine), y1: 14, y2: 92 }), make("text", { class: "you-label", x: x(mine) + (near ? -6 : 6), y: 14, "text-anchor": near ? "end" : "start" }, who));
   plot.append(svg);
   return plot;
 }
@@ -351,9 +351,10 @@ function renderResult(s) {
   if (scores && scores.length) {
     const fig = el("figure", "people", "");
     eye.append(fig);
-    fig.append(peoplePlot(fig, scores, o.score));
+    fig.append(peoplePlot(fig, scores, o.score, e.source === "study" ? "study photo" : "you"));
   }
   const notes = [];
+  if (e.source === "study") notes.push("This is a photo from a public study. It is not the person whose heart rate is shown above.");
   if (rate) notes.push(`In a study of 93 people in India, this check flagged ${rate.found} of every 100 people with anemia. It also flagged ${rate.false_alarm} of every 100 without it, so being flagged alone says little.`);
   if (o.route === "corrected") notes.push("Colours were corrected for the light using your eye white.");
   if (e.source === "camera") notes.push("Laptop cameras wash out colour and tend to flag nearly everyone. A close phone photo is a fairer test.");
@@ -396,7 +397,7 @@ function drawExample() {
   const x = study.example;
   $("example").hidden = false;
   pulsePlot($("example-plot"), { windows: x.windows, window: x.window, limit: x.seconds, leading: x.bpm, settled: true, wide: true });
-  say($("example-note"), `One minute of one person from the study. Each dash is what 8 seconds of video suggested; together they say ${x.bpm} beats a minute. The finger sensor said ${x.reference}. Step one draws the same picture of you.`);
+  say($("example-note"), `One minute of one person from the study. Each dash is what 8 seconds of video suggested; together they say ${x.bpm} beats a minute. The finger sensor said ${x.reference}. The next step draws the same picture of you.`);
 }
 
 const LOCAL = {

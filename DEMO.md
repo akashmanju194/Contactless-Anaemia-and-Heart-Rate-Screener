@@ -1,23 +1,36 @@
-# Three-minute rehearsal
+# Showing it live
 
-## Before opening the camera
+## The day before, in the room you will use
 
-- From the project directory, run `.venv/bin/python -m tests`. Keep the local model files installed.
-- Run `.venv/bin/python -m eval.rehearse` to check the full calculation offline. This needs a local UBFC recording and the Eyes-defy India subject 1 JPG. The two inputs belong to different people. Never present them as a single participant.
-- Use indirect daylight, a steady camera and a consenting volunteer. Close screen sharing before choosing personal photos. Avoid projecting study photos unless permitted. Use the aggregate slide below if consent or a camera is unavailable.
-- Keep a pulse oximeter nearby if available. Have a permitted local JPG or PNG ready for camera failure. Keep session logs off for public demos.
+- Double-click **Start Screener.command** and go through both steps yourself. This is the one check no test can replace.
+- Sit with the window or lamp **in front of you**, not behind. Even daylight is best. Avoid direct sun on the face.
+- Take one phone photo of the pulled-down eyelid (daylight, no flash, some eye white in view), export it as JPG and keep it on the desktop.
+- Run `.venv/bin/python -m tests` and `.venv/bin/python -m eval.rehearse`.
 
-## Walkthrough
+## Walkthrough, about three minutes
 
-1. Open **Start Screener.command**. Explain the local processing and limitations. The volunteer can decline with Q. Space accepts and opens the camera.
-2. Start the 30-second measurement. Explain that the software tracks small changes in reflected colour. Compare the result with readings taken during the same interval. An unclear result is a retry. Count those attempts too. Press S to skip.
-3. Use the guide box or press O for a file. Confirm that the outline surrounds the actual inner lower eyelid. B permits manual correction. Reject other red objects, shadows and incorrect outlines. The app cannot verify anatomy reliably.
-4. Press L on the preview. The app simulates warm and dim light on the same crop. It repeats automatic segmentation using standard checks, even if a manual box or the optional stability check was used. Discuss any change or rejection. Press L to return. Space confirms only the original. Repeat the real capture under a different room lamp if practical. A changed result demonstrates a limitation.
-5. Show the research disclaimer, then Q to exit. R starts a new consent step. Use the offline [validation slide](validation.html) for the evidence. A single demo does not measure accuracy.
+1. **Consent.** Read out the two notes on the right. The graph shows what a good recording looks like.
+2. **Heart rate.** Wait until Face, Light, Distance and Stillness are all fine, then press Start. Talk about the dashes: each is one 8-second guess, and they line up when the pulse is real. If you have a finger oximeter, compare.
+3. **Eyelid.** Use the camera, or "A photo file" for the phone photo. Check the outline before accepting it. "See what other light would do" shows why light matters.
+4. **Result.** Point at the two rows of people: the groups overlap, which is why it says "ask for a blood test" and never "you have anemia".
 
-## Reproduction
+## If something goes wrong
 
-- `python -m eval.screening_hr` uses local MCD test data and cached traces. If caches are missing, first run `python -m eval.trace_cache --datasets mcd_rppg --workers 1`. Optional documented labels belong in `data/mcd_rppg/skin_tone.csv` with columns `patient_id,skin_tone`. Leave unknown labels empty.
-- `python -m eval.robustness` evaluates hemoglobin regression and simulated lighting on Indian participants by cross-validation. It uses India-only models to compare features.
-- `python -m eval.light_test` tests the installed India + Italy model on development photos. Simulated brightness changes cannot validate real camera, pigmentation or lamp performance.
-- For a future consented webcam comparison, use `python -m app.live_hr --log --trace` for three five-minute sessions. Type concurrent oximeter values and press Enter. Press Q to finish and use the printed replay ID with `python -m eval.live_trace ID --window 15 --skin`. Traces are sensitive local measurements. They store RGB means, counts, timestamps and forehead movement, without video. Replay uses the tuned agreement rule. Sampling and resets may differ from the live view.
+| What happens | What to do |
+|---|---|
+| "Not sure yet" after 60 seconds | Follow the advice on screen, then **Keep measuring**. Nothing collected is lost |
+| Camera doesn't open | System Settings, Privacy & Security, Camera, allow Terminal. Close Zoom, FaceTime and similar apps. **Use another camera** if a phone was picked up |
+| The eyelid isn't found | **Take it now**, then drag a box around the red strip. Or use the phone photo |
+| No camera at all | **Finish and clear**, then "Show it on a recorded study video instead". The app labels it as a recording. Say so too |
+
+Never present the recorded video and the study photo as one person, and don't show study photos where that isn't allowed.
+
+## Say these limits before you are asked
+
+- It flags about two in three healthy people. It is a reason to get a blood test, not an answer.
+- Webcam noise and other light were simulated. It has not been checked against an oximeter or a blood test on this webcam.
+- Skin tones aren't labelled in the heart-rate data, so equal performance across skin tones is not shown.
+
+## Sources
+
+Recorded video: MCD-rPPG, Egorov et al. 2025, CC BY 4.0. Study eyelid photo: Rahman et al. 2023, Mendeley Data, CC BY 4.0. Anemia study photos: Eyes-defy-anemia, Dimauro et al.
