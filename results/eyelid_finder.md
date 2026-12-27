@@ -1,11 +1,15 @@
-# Finding the inner eyelid in half-face photos
+# Finding and tracing the inner eyelid
 
-138 test photos (phone, half a face, eyelid pulled down by hand), taken after the 383 training photos. **Found** = the box is centred on the hand-drawn eyelid and of similar width. The same person may appear in both parts; the dataset does not say who is who.
+Overlap (Dice) with an outline drawn by hand: 1 is identical, 0 is none. Two people outlining the same phone photos agree at about 0.73. **Found** means an overlap of at least 0.5. None of these photos were used for training.
 
-| view | old colour rule: found | learned finder: found | learned finder: box in the wrong place |
-|---|---:|---:|---:|
-| close (eyelid as photographed) | 23% | 100% | 0% |
-| further away (half size) | 20% | 99% | 1% |
-| far (one third) | 20% | 84% | 13% |
+| photos | number | found | typical overlap | worst tenth, at most |
+|---|---:|---:|---:|---:|
+| phone, half a face, as photographed | 138 | 99% | 0.83 | 0.73 |
+| phone, further away (half size) | 138 | 100% | 0.83 | 0.74 |
+| phone, far (one third) | 138 | 99% | 0.82 | 0.71 |
+| phone, close-up (eyelid across 90% of the picture) | 138 | 97% | 0.83 | 0.73 |
+| India study, close-ups with a lamp | 93 | 100% | 0.82 | 0.75 |
 
-False alarms on 290 ordinary face pictures with no eyelid pulled down (MCD test patients): old rule 40%, learned finder 3%. The app also checks sharpness, brightness and redness before using a box, and the person confirms the outline.
+False alarms on 290 ordinary face pictures with no eyelid pulled down: 1%. The live camera also needs several matching frames in a row, and the outline is shown with the answer.
+
+The phone photos come from one collection, and the same person may be in the training and the test part.

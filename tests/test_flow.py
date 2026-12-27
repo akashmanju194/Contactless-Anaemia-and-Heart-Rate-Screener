@@ -1,4 +1,4 @@
-"""The app from consent to result with a pretend camera, and the local server's locks. No real camera or network."""
+"""Both checks from the first screen to the answer with a pretend camera, and the local server's locks. No real camera or network."""
 import json
 import time
 import unittest
@@ -15,7 +15,7 @@ import numpy as np
 from app.camera import CameraLoop, Want
 from app.engine import Engine, Eye
 from app.server import make_server
-from tests.test_screener import dummy_model, eye_like
+from tests.test_screener import dummy_model, eye_like, pretend_finder
 
 
 def colours(bpm, t, rng, noise=.0015):
@@ -68,7 +68,7 @@ class Flow(unittest.TestCase):
 
     def test_heart_rate_finishes_early(self):
         e = self.engine()
-        e.act("begin", {})
+        e.act("go", {"step": "heart"})
         e.act("heart_start", {})
         took = self.measure(e, 72, 70)
         s = e.state()["heart"]
@@ -78,7 +78,7 @@ class Flow(unittest.TestCase):
 
     def test_looking_away_keeps_the_evidence(self):
         e = self.engine()
-        e.act("begin", {})
+        e.act("go", {"step": "heart"})
         e.act("heart_start", {})
         self.measure(e, 66, 70, missing=[(11, 14)])
         self.assertEqual(e.heart.phase, "done")
@@ -86,7 +86,7 @@ class Flow(unittest.TestCase):
 
     def test_no_pulse_gives_no_number_and_can_continue(self):
         e = self.engine()
-        e.act("begin", {})
+        e.act("go", {"step": "heart"})
         e.act("heart_start", {})
         rng = np.random.default_rng(0)
         e.heart.hints = []
@@ -103,47 +103,67 @@ class Flow(unittest.TestCase):
 
     def test_waits_for_a_face(self):
         e = self.engine()
-        e.act("begin", {})
+        e.act("go", {"step": "heart"})
         e.act("heart_start", {})
         for i in range(90):
             e.heart.feed(i / 30, None)
         self.assertEqual(e.heart.phase, "waiting")
 
-    def test_photo_to_result_and_clear(self):
+    def test_eyelid_alone(self):
+        """The eyelid check must not need the heart rate first."""
         e = self.engine()
-        e.act("begin", {})
+        self.assertEqual(e.state()["step"], "home")
         e.act("go", {"step": "eye"})
-        e.photo(eye_like()[0])
-        self.assertEqual(e.state()["eye"]["phase"], "confirm")
-        self.assertTrue(e.picture("outline").startswith(b"\xff\xd8"))
-        e.act("eye_lamps", {})
-        self.assertEqual(len(e.state()["eye"]["lamps"]), 4)
-        e.act("eye_accept", {})
+        with pretend_finder():
+            e.photo(eye_like())
         s = e.state()
-        self.assertEqual((s["step"], s["eye"]["outcome"]["flagged"]), ("result", True))
-        self.assertIsNone(e.eye.picture)                       # pictures are dropped once used
-        self.assertIsNone(e.eye.outcome.result)
+        self.assertEqual((s["eye"]["phase"], s["eye"]["answer"], s["eye"]["pictures"]), ("answer", "fine", 1))
+        self.assertIsNone(s["heart"]["result"])
+        self.assertTrue(e.picture("outline").startswith(b"\xff\xd8"))
+        e.act("go", {"step": "home"})                          # leaving drops the pictures
+        self.assertIsNone(e.eye.picture)
         self.assertIsNone(e.picture("outline"))
-        e.act("restart", {})
-        self.assertIsNone(e.state()["eye"]["outcome"])
 
-    def test_not_found_asks_for_a_box(self):
+    def test_more_photos(self):
         e = self.engine()
-        e.act("begin", {})
         e.act("go", {"step": "eye"})
-        plain = np.clip(np.random.default_rng(0).normal(130, 60, (480, 640, 3)), 0, 255).astype(np.uint8)
-        with patch("tracks.hemoglobin.finder.find", return_value=None):
-            e.photo(plain)
-        self.assertEqual(e.eye.phase, "draw")
-        e.act("eye_box", dict(x=.3, y=.3, w=.001, h=.001))
-        self.assertIn("too small", e.eye.message)
+        pale = eye_like(lid=(165, 170, 215))
+        with pretend_finder():
+            e.photo(pale)
+            e.photo(pale, more=True)
+            self.assertEqual((e.state()["eye"]["answer"], e.state()["eye"]["pictures"]), ("pale", 2))
+            e.photo(None, more=True)                           # a bad file doesn't spoil the good ones
+            s = e.state()["eye"]
+            self.assertEqual((s["phase"], s["pictures"]), ("answer", 2))
+            self.assertIn("left out", s["message"])
+            before = s["version"]
+            e.photo(eye_like(), more=False)                    # a new check forgets the old photos
+            self.assertEqual((e.state()["eye"]["answer"], e.state()["eye"]["pictures"]), ("fine", 1))
+            self.assertNotEqual(e.state()["eye"]["version"], before)       # or the page would keep showing the old photo
+
+    def test_not_found_then_marked_by_hand(self):
+        e = self.engine()
+        e.act("go", {"step": "eye"})
+        with pretend_finder(False):
+            e.photo(eye_like())
+            self.assertEqual(e.eye.phase, "draw")
+            e.act("eye_box", dict(x=.3, y=.3, w=.001, h=.001))
+            self.assertIn("too small", e.eye.message)
+            e.act("eye_box", dict(x=.1, y=.45, w=.75, h=.3))
+            self.assertEqual((e.eye.phase, len(e.eye.numbers)), ("answer", 1))
+            e.act("eye_draw", {})                              # marking the same picture again replaces its number
+            e.act("eye_box", dict(x=.1, y=.45, w=.75, h=.28))
+            self.assertEqual((e.eye.phase, len(e.eye.numbers)), ("answer", 1))
 
     def test_eyelid_picture_is_taken_by_itself(self):
         eye = Eye()
-        with patch("tracks.hemoglobin.finder.find", return_value=None):
+        with pretend_finder():
             for i in range(4):
-                eye.look(i * .2, np.pad(eye_like(seed=i)[0], ((90, 90), (128, 128), (0, 0)), mode="edge"))
-        self.assertEqual(len(eye.good), 4)
+                eye.look(i * .2, eye_like(seed=i))
+        self.assertEqual((len(eye.good), eye.hint), (4, "good"))
+        with pretend_finder(False):
+            eye.look(1.0, eye_like())
+        self.assertEqual(eye.hint, "no_eye")
 
     def test_camera_reopens_when_the_step_changes(self):
         """A frame still being read for the old step must not make the app think the new one is open."""
@@ -182,10 +202,10 @@ class Flow(unittest.TestCase):
         self.assertEqual(code("/state", **{"X-Key": key}), 200)
         self.assertEqual(code("/state", **{"X-Key": key, "Host": "evil.example"}), 403)
         self.assertEqual(code(f"/act?k={key}", b"{}"), 403)     # the key in the address is not enough to act
-        self.assertEqual(code("/act", json.dumps({"action": "begin"}).encode(), **{"X-Key": key}), 200)
+        self.assertEqual(code("/act", json.dumps({"action": "go", "step": "eye"}).encode(), **{"X-Key": key}), 200)
         self.assertEqual(code("/act", json.dumps({"action": "nonsense"}).encode(), **{"X-Key": key}), 400)
         self.assertEqual(code("/photo", b"not a photo", **{"X-Key": key}), 200)
-        self.assertIn("could not be opened", e.eye.message)
+        self.assertIn("did not open", e.eye.message)
         self.assertEqual(code("/../app/engine.py", **{"X-Key": key}), 404)
 
     def test_trace_and_replay(self):

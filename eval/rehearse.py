@@ -3,16 +3,19 @@
 A recorded study video goes through the app's heart-rate step, and an unrelated study photo through its
 eyelid step. Two different people, so never present them as one participant. Nothing is saved.
 """
-from app.__main__ import load_example, load_study_photo
+from app.__main__ import ROOT, load_example
 from app.checks import check_picture
 from tracks.heart_rate.accumulate import PulseAccumulator
 from tracks.heart_rate.roi import FaceROITracker
-from tracks.hemoglobin.model import AnemiaModel
+from tracks.hemoglobin import eyelid
+from tracks.hemoglobin.pallor import PallorModel
+
+STUDY_PHOTO = ROOT / "data" / "conjunctiva_seg" / "Images" / "420.png"      # Rahman et al. (CC BY 4.0)
 
 
 def main():
-    example, photo = load_example(), load_study_photo()
-    if example is None or photo is None:
+    example = load_example()
+    if example is None or not STUDY_PHOTO.exists():
         raise SystemExit("Needs data/mcd_rppg and data/conjunctiva_seg on this computer.")
     rec, acc, last, done = example(), PulseAccumulator(), 0.0, None
     with FaceROITracker(skin_filter=False, face_region=True) as tracker:
@@ -27,10 +30,11 @@ def main():
     if done is None or done.bpm is None:
         raise SystemExit("No heart rate from the recorded video.")
     print(f"Recorded pulse: {done.bpm:.0f} ({done.confidence}) after {last:.0f} s; finger sensor {rec.reference_hr(0, last):.0f}")
-    eye = check_picture(photo(), AnemiaModel.load())
+    model = PallorModel.load()
+    eye = check_picture(eyelid.read_photo(STUDY_PHOTO), model)
     if not eye.ok:
         raise SystemExit(f"Study photo rejected: {eye.reason}")
-    print(f"Separate eyelid photo: {'no answer: ' + eye.problem if eye.flagged is None else 'flagged' if eye.flagged else 'not flagged'} ({eye.route or 'no'} route)")
+    print(f"Separate eyelid photo: {model.answer([eye.redness])} (redness {eye.redness:.2f}; pale below {model.pale:.2f}, fine from {model.fine:.2f})")
 
 
 if __name__ == "__main__":
