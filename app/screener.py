@@ -12,7 +12,7 @@ eyelid and some eye white filling most of the picture) is usually much better th
 a laptop webcam. JPG or PNG; iPhone HEIC photos must be exported as JPG first.
 
 Keys (click the window first): SPACE = start / take photo / use photo,
-R = retake / restart, B = draw a box around the inner eyelid, S = skip a step, Q = quit.
+O = open another photo, R = retake / restart, B = draw a box around the inner eyelid, S = skip a step, Q = quit.
 
 If the inner eyelid is not found automatically, the photo is shown so you can drag a box
 around it with the mouse; only the inside of the box is then searched.
@@ -27,6 +27,7 @@ This is a screening tool, not a diagnosis.
 from __future__ import annotations
 
 import argparse
+from functools import partial
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -34,11 +35,12 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from app.start import choose_photo, consent
 from tracks.heart_rate.measurement import MEASUREMENT_SEC, Measurement, combine
 from tracks.heart_rate.pipeline import HeartRatePipeline
 from tracks.heart_rate.roi import DEFAULT_MODEL_PATH
 from tracks.hemoglobin import eyelid
-from tracks.hemoglobin.model import AnemiaModel, features
+from tracks.hemoglobin.model import AnemiaModel, features, unstable_exposure
 
 GREEN, AMBER, RED, WHITE, GREY = (80, 200, 80), (0, 170, 255), (60, 60, 230), (255, 255, 255), (170, 170, 170)
 SHOW_CONFIDENCE = ("high", "medium")      # anything less -> "Please retry" instead of a number
@@ -95,6 +97,7 @@ class EyelidOutcome:
     preview: np.ndarray | None = None   # photo with the found region outlined (memory only)
     source: np.ndarray | None = None    # full photo, kept only until used, for drawing a box (memory only)
     light: str = ""                     # if set: colours too unlike the training photos, so no score
+    lamp_preview: np.ndarray | None = None
 
 
 def guide_box(shape) -> tuple[int, int, int, int]:
@@ -103,10 +106,10 @@ def guide_box(shape) -> tuple[int, int, int, int]:
     return int(x0 * w), int(y0 * h), int(x1 * w), int(y1 * h)
 
 
-def check_eyelid(crops: list[np.ndarray], model: AnemiaModel, box=None) -> EyelidOutcome:
+def check_eyelid(crops: list[np.ndarray], model: AnemiaModel, box=None, *, stability=False) -> EyelidOutcome:
     """Pick the sharpest crop, check quality, find the inner eyelid (inside `box` if given), estimate risk."""
     results = [eyelid.analyse(c, box=box) for c in crops]
-    i = max(range(len(crops)), key=lambda k: results[k].sharpness)
+    i = max(range(len(crops)), key=lambda k: (results[k].ok, results[k].sharpness))
     best, source = results[i], crops[i]
     if not best.ok:
         return EyelidOutcome(False, best.reason, source=source)
@@ -115,19 +118,45 @@ def check_eyelid(crops: list[np.ndarray], model: AnemiaModel, box=None) -> Eyeli
         return EyelidOutcome(False, eyelid.NOT_FOUND, source=source)
     light = model.colour_problem(x, best.image, best.mask)
     p = None if light else model.probability(x)
+    if stability and p is not None and unstable_exposure(model, best.image, best.mask, p >= model.threshold):
+        light, p = "unstable lighting", None
     prev = cv2.resize(best.image, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
     big = cv2.resize(best.mask.astype(np.uint8), None, fx=2, fy=2, interpolation=cv2.INTER_NEAREST)
     cnts, _ = cv2.findContours(big, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     cv2.drawContours(prev, cnts, -1, (0, 255, 0), 2)
-    return EyelidOutcome(True, "", p, None if light else p >= model.threshold, prev, source, light)
+    return EyelidOutcome(True, "", p, None if light else p >= model.threshold, prev, source,
+                          light=light, lamp_preview=best.image)
 
 
-def check_photo_file(path: str, model: AnemiaModel) -> EyelidOutcome:
+def lamp_screen(image, model):
+    """In-memory stress demonstration. Simulated inputs cannot be used as screening results."""
+    canvas = np.full((520, 960, 3), (37, 29, 19), np.uint8)
+    text(canvas, "Lighting experiment / simulation only", (24, 50), .85, box=False)
+    text(canvas, "Each sample is checked again with automatic region selection.", (24, 88), .58, GREY, 1, False)
+    for i, (label, gain) in enumerate([("Original crop", (1, 1, 1)), ("Warm", (.7, 1, 1.1)), ("Dim", (.7,) * 3)]):
+        sample = np.clip(image * np.array(gain), 0, 255).astype(np.uint8)
+        check = check_eyelid([sample], model)
+        thumb, _ = fit(sample, 284, 218)
+        x = 22 + i * 315
+        canvas[120:120+thumb.shape[0], x:x+thumb.shape[1]] = thumb
+        text(canvas, label, (x, 375), .65, WHITE, 2, False)
+        status = "Rejected" if check.at_risk is None else "Above cut-off" if check.at_risk else "Below cut-off"
+        text(canvas, status, (x, 410), .55, AMBER, 1, False)
+    text(canvas, "L = back to original. These variants are never used for your result.", (24, 482), .6, WHITE, 1, False)
+    return canvas
+
+
+def check_photo_file(path: str, model: AnemiaModel, *, stability=False) -> EyelidOutcome:
     """Eyelid check on a photo file instead of the webcam (read only; nothing is saved)."""
-    img = eyelid.read_photo(path)
+    try:
+        img = eyelid.read_photo(path)
+    except (OSError, cv2.error):
+        img = None
+    if img is not None and (min(img.shape[:2]) < 64 or max(img.shape[:2]) > 8 * min(img.shape[:2])):
+        return EyelidOutcome(False, "use a larger, less cropped photo")
     if img is None:
         return EyelidOutcome(False, "could not read the photo file - use JPG or PNG")
-    return check_eyelid([img], model)
+    return check_eyelid([img], model, stability=stability)
 
 
 def retake_tip(light: str) -> str:
@@ -142,13 +171,18 @@ def advice(eye: EyelidOutcome | None) -> tuple[str, tuple]:
         return "Eyelid check not done - please retake it", AMBER
     if eye.light:
         return f"Please retake {retake_tip(eye.light)}", AMBER
-    return ("Please get a blood test", RED) if eye.at_risk else ("Looks fine", GREEN)
+    if eye.at_risk is None:
+        return "No estimate - please retake", AMBER
+    return ("Flagged - confirm with a blood test", AMBER) if eye.at_risk else (
+        "Below threshold - anemia is still possible", WHITE)
 
 
 # ---------------------------------------------------------------- drawing
 def text(img, s, org, scale=0.7, color=WHITE, thick=2, box=True):
     """Text on a dark box, so it stays readable over any camera image."""
     font = cv2.FONT_HERSHEY_SIMPLEX
+    width = cv2.getTextSize(s, font, scale, thick)[0][0]
+    scale *= min(1., (img.shape[1] - org[0] - 12) / max(width, 1))
     if box:
         (w, h), base = cv2.getTextSize(s, font, scale, thick)
         x, y = org
@@ -156,7 +190,7 @@ def text(img, s, org, scale=0.7, color=WHITE, thick=2, box=True):
     cv2.putText(img, s, org, font, scale, color, thick, cv2.LINE_AA)
 
 
-def result_screen(m: Measurement | None, eye: EyelidOutcome | None, cutoff: float) -> np.ndarray:
+def result_screen(m: Measurement | None, eye: EyelidOutcome | None, *, allow_photo=True) -> np.ndarray:
     img = np.full((520, 860, 3), 30, np.uint8)
     text(img, "Screening result", (30, 55), 1.1, WHITE, 2, box=False)
     hr_s, hr_ok = hr_text(m)
@@ -164,22 +198,18 @@ def result_screen(m: Measurement | None, eye: EyelidOutcome | None, cutoff: floa
     text(img, hr_s, (260, 120), 0.9, GREEN if hr_ok else AMBER, box=False)
     if hr_ok:
         text(img, f"(confidence {m.confidence})", (420, 120), 0.6, GREY, 1, box=False)
-    text(img, "Anemia risk:", (30, 180), 0.8, box=False)
-    if eye is not None and eye.ok and eye.light:
-        text(img, "unclear", (260, 180), 0.9, AMBER, box=False)
-        text(img, f"({eye.light})", (420, 180), 0.6, GREY, 1, box=False)
-    elif eye is not None and eye.ok:
-        text(img, "HIGHER" if eye.at_risk else "LOW", (260, 180), 0.9, RED if eye.at_risk else GREEN, box=False)
-        text(img, f"(score {eye.probability:.2f}, cut-off {cutoff:.2f})", (420, 180), 0.6, GREY, 1, box=False)
+    if eye is not None:
+        adv, col = advice(eye)
+        text(img, "Experimental anemia screen", (30, 185), .72, GREY, 1, box=False)
+        cv2.rectangle(img, (30, 215), (830, 295), col, 2)
+        text(img, adv, (50, 265), .85, col, 2, box=False)
+        detail = eye.light or "Eyelid colour cannot confirm or exclude anemia. No reliable Hb range."
+        text(img, detail, (30, 345), .61, WHITE, 1, box=False)
     else:
-        text(img, "not measured", (260, 180), 0.9, AMBER, box=False)
-    adv, col = advice(eye)
-    cv2.rectangle(img, (30, 225), (830, 300), col, 2)
-    text(img, adv, (50, 275), 1.0, col, 2, box=False)
-    text(img, NOTE, (30, 360), 0.75, WHITE, 2, box=False)
-    text(img, "The anemia estimate comes from eyelid colour only; only a blood test can confirm anemia.",
-         (30, 400), 0.5, GREY, 1, box=False)
-    text(img, "R = new screening    Q = quit", (30, 480), 0.6, GREY, 1, box=False)
+        text(img, "Eyelid check skipped", (30, 230), .7, GREY, 1, box=False)
+    text(img, NOTE, (30, 400), .72, WHITE, 2, box=False)
+    text(img, "R = restart    Q = quit" + ("    O = another photo" if allow_photo else ""),
+         (30, 477), .6, GREY, 1, box=False)
     return img
 
 
@@ -229,21 +259,45 @@ def unlock_camera(cap):
 
 
 def run(args) -> None:
-    model = AnemiaModel.load() if args.only != "hr" else None
-    cutoff = model.threshold if model is not None else float("nan")
-    photo_only = args.only == "eyelid" and args.photo
-    cap = None if photo_only else cv2.VideoCapture(args.camera)
-    if cap is not None and not cap.isOpened():
-        raise SystemExit(f"Could not open camera {args.camera}. On macOS, allow camera access for "
-                         "Terminal in System Settings > Privacy & Security > Camera.")
     win = "Anemia + heart-rate screener"
+    cv2.namedWindow(win)
+    try:
+        original = vars(args).copy()
+        message = ""
+        while consent(win, args, message):
+            message = ""
+            try:
+                model = AnemiaModel.load() if args.only != "hr" else None
+            except (ValueError, OSError, KeyError) as exc:
+                raise SystemExit(f"Cannot load anemia model: {exc}. Try --only hr.") from exc
+            cap = None if args.only == "eyelid" and args.photo else cv2.VideoCapture(args.camera)
+            try:
+                if cap is not None and not cap.isOpened():
+                    if args.only == 'hr':
+                        raise SystemExit("Camera unavailable. Check camera access in System Settings.")
+                    message = "Camera unavailable. O opens a photo. SPACE retries camera access."
+                    continue
+                outcome = session(args, win, model, cap)
+                if not outcome:
+                    return
+                if outcome == "camera_error":
+                    message = "No camera frame. Check access or retry."
+                vars(args).update(original)
+            finally:
+                if cap is not None and cap.isOpened():
+                    cap.release()
+    finally:
+        cv2.destroyAllWindows()
+
+
+def session(args, win, model, cap):
+    analyse = partial(check_eyelid, model=model, stability=args.stability)
     state = "eye_intro" if args.only == "eyelid" else "hr_intro"
     meas: Measurement | None = None
     eye: EyelidOutcome | None = None
     hr: HRMeasurer | None = None
     message, crops, t_start, locked = "", [], time.monotonic(), False
     source, drawer = None, BoxDrawer()   # photo being boxed by hand (memory only)
-    cv2.namedWindow(win)
     cv2.setMouseCallback(win, drawer.on_mouse)
     use_photo = bool(args.photo)         # eyelid step: photo file (True) or webcam (False)
     if cap is not None:
@@ -252,19 +306,30 @@ def run(args) -> None:
             set_res(cap, 1280, 720)
     try:
         while True:
-            if cap is None:
-                ok, frame = True, np.full((720, 1280, 3), 30, np.uint8)
+            if cap is None or state in ("eye_box", "eye_confirm", "lamp", "result") or (state == "eye_intro" and use_photo):
+                ok, frame = True, np.full((520, 860, 3), 30, np.uint8)
             else:
                 ok, frame = cap.read()
             if not ok:
-                print("Camera returned no frame; stopping.")
-                break
+                return "camera_error"
             t = time.monotonic()
             view = cv2.flip(frame, 1)
-            key = cv2.waitKey(1) & 0xFF
-            if key == ord("q"):
+            key = cv2.waitKey(20 if cap is None or state in ("eye_box", "eye_confirm", "lamp", "result") else 1) & 0xFF
+            if key in (27, ord("q")) or cv2.getWindowProperty(win, cv2.WND_PROP_VISIBLE) < 1:
                 break
 
+            if key == ord("o") and model is not None and state in ("eye_intro", "eye_confirm", "eye_box", "result"):
+                try:
+                    path = choose_photo()
+                except RuntimeError as error:
+                    path, message, state = None, str(error), "eye_intro"
+                    eye = source = out = None
+                if path:
+                    args.photo, use_photo, state = path, True, "eye_intro"
+                    eye = source = out = None
+                    message = ""
+                    drawer.reset()
+                    continue
             if state == "hr_intro":
                 if t - t_start > 2.0 and not locked:
                     try_lock_camera(cap)                 # let auto exposure settle first
@@ -298,13 +363,13 @@ def run(args) -> None:
                         state = "hr_intro"
             elif state == "eye_intro" and use_photo:
                 text(view, "Step 2 of 2: eyelid photo (from a file)", (20, 40), 0.8)
-                text(view, f"Photo: {args.photo}", (20, 75), 0.6)
+                text(view, "Photo selected. O = choose another JPG or PNG", (20, 75), 0.6)
                 text(view, "Press SPACE to check it." + ("" if cap is None else "  C = use the webcam instead.")
                      + "  S = skip", (20, 105), 0.6)
                 if message:
                     text(view, message, (20, 140), 0.7, AMBER)
                 if key == ord(" "):
-                    out = check_photo_file(args.photo, model)
+                    out = check_photo_file(args.photo, model, stability=args.stability)
                     if out.ok:
                         eye, message, state = out, "", "eye_confirm"
                     elif out.reason == eyelid.NOT_FOUND:
@@ -322,7 +387,7 @@ def run(args) -> None:
                 cv2.rectangle(view, (vx0, y0), (vx0 + x1 - x0, y1), WHITE, 2)
                 text(view, "Step 2 of 2: eyelid photo", (20, 40), 0.8)
                 text(view, "Gently pull down your lower eyelid and look up.", (20, 75), 0.6)
-                text(view, "Bring your eye close so the red inner eyelid fills the box. Press SPACE.", (20, 105), 0.6)
+                text(view, "Bring your eye close so the red inner eyelid fills the box. SPACE = capture, O = open photo.", (20, 105), 0.6)
                 if message:
                     text(view, message, (20, 140), 0.7, AMBER)
                 if key == ord(" "):
@@ -334,7 +399,7 @@ def run(args) -> None:
                 crops.append(frame[y0:y1, x0:x1].copy())
                 text(view, "Hold still...", (20, 40), 0.8)
                 if len(crops) >= BURST_FRAMES:
-                    out = check_eyelid(crops, model)
+                    out = analyse(crops)
                     crops = []
                     if out.ok:
                         eye, message, state = out, "", "eye_confirm"
@@ -348,7 +413,7 @@ def run(args) -> None:
                 if drawer.start:
                     cv2.rectangle(view, drawer.start, drawer.end, GREEN, 2)
                 text(view, "Drag a box around the red inner eyelid with the mouse.", (15, 30), 0.6)
-                text(view, "R = retake, S = skip", (15, 60), 0.6)
+                text(view, "R = retake, O = another photo, S = skip", (15, 60), 0.6)
                 if message:
                     text(view, message, (15, 90), 0.6, AMBER)
                 box = drawer.take()
@@ -359,21 +424,30 @@ def run(args) -> None:
                 elif box is not None and min(box[2:]) < 8:
                     message = "Box too small - press, drag and release."
                 elif box is not None:
-                    out = check_eyelid([source], model, box=tuple(round(v / f) for v in box))
+                    out = analyse([source], box=tuple(round(v / f) for v in box))
                     if out.ok:
                         eye, source, message, state = out, None, "", "eye_confirm"
                     else:
                         message = f"Nothing usable in that box ({out.reason}). Try again, or R = retake."
+            elif state == "lamp":
+                view = lamp
+                if key == ord("l"):
+                    state, lamp = "eye_confirm", None
             elif state == "eye_confirm":
                 view = eye.preview.copy()
                 f = 640 / max(view.shape[:2])                    # fit a tall phone photo on screen too
                 view = cv2.resize(view, (round(view.shape[1] * f), round(view.shape[0] * f)))
-                text(view, "Green line = inner eyelid found.", (15, 30), 0.6)
-                text(view, "SPACE = use this photo, R = retake, B = draw a box", (15, 60), 0.6)
+                view = cv2.copyMakeBorder(view, 135, 0, 0, max(0, 740 - view.shape[1]),
+                                          cv2.BORDER_CONSTANT, value=(30, 30, 30))
+                text(view, "Confirm only if the green outline follows the inner lower eyelid.", (15, 30), 0.6)
+                text(view, "SPACE = use this photo, R = retake, B = draw a box, O = open another", (15, 60), 0.6)
+                text(view, "L = simulate lighting changes", (15, 119), 0.55, GREY)
                 if eye.light:
                     text(view, f"{eye.light.capitalize()}: no anemia estimate. Retake {retake_tip(eye.light)}.", (15, 90), 0.6, AMBER)
-                if key == ord(" "):
-                    eye.preview = eye.source = None               # drop the photo
+                if key == ord("l"):
+                    lamp, state = lamp_screen(eye.lamp_preview, model), "lamp"
+                elif key == ord(" "):
+                    eye.preview = eye.source = eye.lamp_preview = None               # drop the photo
                     state = "result"
                 elif key == ord("b"):
                     source, eye, message, state = eye.source, None, "", "eye_box"
@@ -381,22 +455,17 @@ def run(args) -> None:
                 elif key == ord("r"):
                     eye, message, state = None, "", "eye_intro"
             elif state == "result":
-                view = result_screen(meas, eye, cutoff)
+                if cap is not None:
+                    cap.release()
+                    cap = None
+                view = result_screen(meas, eye, allow_photo=model is not None)
                 if key == ord("r"):
-                    meas, eye, message = None, None, ""
-                    use_photo = bool(args.photo)
-                    if args.only == "eyelid":
-                        state = "eye_intro"
-                    else:
-                        state, locked, t_start = "hr_intro", False, time.monotonic()
-                        set_res(cap, 640, 480)
+                    return True
+            out = None
             cv2.imshow(win, view)
     finally:
         if hr is not None:
             hr.close()
-        if cap is not None:
-            cap.release()
-        cv2.destroyAllWindows()
 
 
 def next_after_hr(args, cap) -> str:
@@ -417,8 +486,11 @@ def main() -> None:
     ap.add_argument("--camera", type=int, default=0)
     ap.add_argument("--model", default=DEFAULT_MODEL_PATH, help="face_landmarker.task path")
     ap.add_argument("--only", choices=("hr", "eyelid"), help="run just one step")
+    ap.add_argument("--stability", action="store_true", help="withhold scores that change under simulated exposure shifts")
     ap.add_argument("--photo", help="eyelid photo file (JPG/PNG) to use instead of the webcam")
     args = ap.parse_args()
+    if args.photo and args.only == "hr":
+        ap.error("--photo requires an eyelid step")
     if args.photo and not Path(args.photo).is_file():
         raise SystemExit(f"Photo file not found: {args.photo}")
     run(args)

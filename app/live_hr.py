@@ -136,11 +136,16 @@ def main() -> None:
                     help=f"named settings (default {DEFAULT_PROFILE}; 'legacy' = before M1 tuning)")
     ap.add_argument("--window", type=float, help="override the profile's analysis window, seconds")
     ap.add_argument("--snr-threshold", type=float, help="override the profile's min SNR (dB) to show a BPM")
+    ap.add_argument("--trace", action="store_true", help="save local colour traces and movement for replay")
     ap.add_argument("--log", action="store_true", help="start with CSV logging on")
     ap.add_argument("--no-mirror", action="store_true", help="don't mirror the preview")
     ap.add_argument("--no-skin-filter", action="store_true", help="average all pixels in each region")
     ap.add_argument("--no-camera-lock", action="store_true", help="leave auto exposure / WB on")
     args = ap.parse_args()
+    trace = None
+    if args.trace:
+        from eval.live_trace import LiveTrace
+        trace = LiveTrace()
     prof = get_profile(args.profile)
     prof = dataclasses.replace(prof, window_sec=args.window or prof.window_sec,
                                snr_threshold_db=prof.snr_threshold_db if args.snr_threshold is None
@@ -189,6 +194,8 @@ def main() -> None:
 
             res = pipeline.process(frame, t)   # same code path as offline video runs
             rois, latest = res.rois, res.latest
+            if trace is not None:
+                trace.add(frame, rois, t)
             if res.updated and logger:
                 logger.write(latest, fps, rois.skin_fraction if rois else None)
 
@@ -266,6 +273,8 @@ def main() -> None:
         print(f"Saved {logger.path}")
     cap.release()
     cv2.destroyAllWindows()
+    if trace is not None:
+        trace.save()
 
 
 if __name__ == "__main__":

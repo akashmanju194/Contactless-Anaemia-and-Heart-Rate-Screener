@@ -158,14 +158,14 @@ def test_unreliable_light_gives_no_score():
         print(f"  BGR gain {gain} -> {out.light or 'light ok'}: {advice(out)[0]}")
         assert out.ok and out.light == expect
         assert (out.probability is None) == bool(expect) and ("retake" in advice(out)[0]) == bool(expect)
-        result_screen(None, out, 0.5)
+        result_screen(None, out)
 
 
 def test_advice_and_result_screen():
-    assert advice(EyelidOutcome(True, "", 0.8, True))[0] == "Please get a blood test"
-    assert advice(EyelidOutcome(True, "", 0.1, False))[0] == "Looks fine"
+    assert "blood test" in advice(EyelidOutcome(True, "", 0.8, True))[0]
+    assert "still possible" in advice(EyelidOutcome(True, "", 0.1, False))[0]
     assert "retake" in advice(None)[0]
-    img = result_screen(combine([72] * 18, [True] * 18), EyelidOutcome(True, "", 0.8, True), 0.33)
+    img = result_screen(combine([72] * 18, [True] * 18), EyelidOutcome(True, "", 0.8, True))
     assert img.shape == (520, 860, 3)
 
 

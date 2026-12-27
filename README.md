@@ -7,21 +7,21 @@ This is a screening tool, not a diagnosis.**
 |---|---|
 | `tracks/heart_rate/`: heart rate from face video (rPPG, POS) | M1 done and frozen |
 | `tracks/hemoglobin/`: anemia risk from inner-eyelid colour | Working first version (weak, see STATUS.md) |
-| `app/screener.py`: one complete screening (heart rate → eyelid → result) | Working; not yet tried on a live camera |
+| `app/screener.py`: one complete screening (heart rate → eyelid → result) | Offline rehearsal passed. Live validation pending |
 
 ## Quick start: the complete screening app
 
-One-time setup (in Terminal.app on macOS, from this folder):
+**Already set up on this Mac?** Double-click **Start Screener.command**. Press **O** on the consent screen to open a JPG or PNG without activating the camera. Press **O** again from a photo preview or result to choose another file. **Space** on the welcome screen starts the selected session. **Q** exits.
+
+For a new installation, obtain the permitted Eyes-defy-anemia India and Italy folders with the original spreadsheets under `data/eyes_defy/` first. The Git repository excludes research data and model weights. From the project directory in Terminal, use a compatible Python 3.10+ installation (tested locally with 3.14).
 
 ```bash
 python3 -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
-./scripts/get_model.sh            # face-landmark model -> models/
-python -m eval.anemia_india       # trains the anemia model -> models/anemia_model.json
+python -m pip install -r requirements.txt && ./scripts/get_model.sh
+python -m eval.anemia_india
 ```
 
-The last line needs the Eyes-defy dataset in `data/eyes_defy/` (not in git; see `data/README_local.md`).
-It takes about 30 seconds.
+Installation downloads packages and the face model. Training is local. Heart-rate-only mode works without Eyes-defy or the anemia model. The installed screener runs offline.
 
 Run the screening:
 
@@ -35,7 +35,7 @@ python -m app.screener
    inner eyelid fills the white box. Press **SPACE**. If the photo is too dark or blurry the app says
    **"Please retake"**. Check that the green line surrounds the red inner eyelid, then SPACE to use it
    (R = retake).
-3. **Result screen:** heart rate, anemia risk, and **"Looks fine"** or **"Please get a blood test"**.
+3. **Result screen.** Review heart rate and the experimental eyelid classification. A lower signal cannot exclude anemia.
    R = new screening, Q = quit.
 
 Just one step: `python -m app.screener --only hr` or `--only eyelid`.
@@ -59,8 +59,16 @@ In step 2, press SPACE to check the photo (C = use the webcam instead). The phot
 No photo or video is saved to disk.
 The first time, macOS asks for camera permission for Terminal: allow it, then run the app again.
 
-Tests (no camera needed): `python -m tests.test_screener`, `python -m tests.test_pipeline`,
-`python -m tests.test_datasets`.
+Press **L** at the outline preview to simulate lamp changes and **L** again to return. Run `python -m app.screener --stability` to withhold classifications that change under a simulated ±15% brightness shift or lack complete probe features. This optional check rejects many photos and cannot guarantee correctness.
+
+Run all camera-free tests with `python -m tests`. See [demo instructions](DEMO.md) and [validation slide](validation.html).
+
+| Evidence | Result | Limitation |
+|---|---|---|
+| [MCD heart rate](results/screening_hr.md) | 96.9% within 5 BPM among displayed readings, 61.8% shown | No skin-tone labels |
+| [Eyes-defy India](results/anemia_india.md) | 88.6% sensitivity, 33.3% specificity | Person-level cross-validation on 93 people |
+| [Hb intervals](results/robustness.md) | Ridge mean width 7.02 g/dL | Too broad for personal reporting |
+| [Light stress](results/light_test.md) | 29 of 55 accepted decisions changed at 1.3x brightness | Synthetic changes to training photos |
 
 ## Heart-rate-only live view (setup as above)
 

@@ -133,3 +133,13 @@ class AnemiaModel:
                    None if imp is None else imp.statistics_.copy(),
                    None if X is None else np.nanmin(X, axis=0), None if X is None else np.nanmax(X, axis=0),
                    None if whites is None else np.array([np.min(whites, axis=0), np.max(whites, axis=0)]).T)
+
+
+def unstable_exposure(model: AnemiaModel, image: np.ndarray, mask: np.ndarray, decision: bool) -> bool:
+    """Probe brightness on the same region. This measures fragility, not confidence."""
+    for gain in (0.85, 1.15):
+        variant = np.clip(image.astype(np.float32) * gain, 0, 255).astype(np.uint8)
+        x = features(variant, mask)
+        if x is None or not np.isfinite(x).all() or (model.probability(x) >= model.threshold) != decision:
+            return True
+    return False

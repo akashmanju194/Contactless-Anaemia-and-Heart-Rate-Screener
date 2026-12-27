@@ -66,7 +66,7 @@ def region_results(dataset: str, rec_id: str, core: Core, rec=None) -> dict:
     """Per-estimate times, reference HR, and BPM/SNR of every region."""
     tag = f"{dataset}__{rec_id}__{core.method}_w{core.window:g}_{'skin' if core.skin else 'plain'}.npz"
     cached = CACHE / tag
-    if rec is None:
+    if rec is None and dataset != "live":
         from eval.datasets import DATASETS
         rec = DATASETS[dataset]().load(rec_id)
     if cached.exists():
@@ -114,6 +114,8 @@ def _with_reference(out: dict, rec, window: float) -> dict:
     """Reference HR is recomputed every time (never cached), so a fix to the
     reference can't be hidden by stale cached values."""
     out = {k: v for k, v in out.items() if k not in ("ref", "meas_ref")}
+    if rec is None:
+        return out
     out["ref"] = np.array([rec.reference_hr(ti - window, ti) for ti in out["t"]])
     out["meas_ref"] = np.array([rec.reference_hr(s, s + MEASUREMENT_SEC)
                                 for s in np.arange(0, float(out["t_end"]) + 0.5 - MEASUREMENT_SEC, MEASUREMENT_SEC)])

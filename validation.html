@@ -1,0 +1,18 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>Contactless screening | Validation</title>
+<style>
+body{margin:5vw auto;padding:0 5vw;max-width:1250px;background:#10252e;color:#f3f6f4;font:clamp(16px,1.55vw,23px)/1.45 system-ui}
+h1{font-size:2.4em;line-height:1.1;letter-spacing:-.045em}header,strong{color:#8ee2cc}header{font-size:.72em;letter-spacing:.16em}main{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:3vw}section{border-top:1px solid #72959b}h2{font-size:1.1em}strong{display:block;font-size:2.8em;line-height:1.2;letter-spacing:-.03em}footer{border-top:1px solid #72959b;margin-top:1em;padding-top:1em;color:#c2d4db;font-size:.82em}a{color:inherit}
+</style>
+<header>RESEARCH PROTOTYPE &nbsp; / &nbsp; DECEMBER 2026</header>
+<h1>What can a camera tell us?</h1>
+<main><section><h2>Heart rate</h2><strong>59.9%</strong>of 157 attempts returned a reading within 5 BPM.
+<p>61.8% displayed a number. Of those, 96.9% were within 5 BPM.</p>
+<p><a href="results/screening_hr.md">29 MCD test recordings</a>. Skin-tone labels unavailable. Fast pulses remain difficult.</p></section>
+<section><h2>Anemia classification</h2><strong>88.6%</strong>sensitivity with 33.3% specificity.
+<p>The model flagged 82% of participants. A lower result cannot rule out anemia.</p>
+<p><a href="results/anemia_india.md">93 Indian participants</a>, repeated person-level cross-validation. No independent Indian test set.</p></section>
+<section><h2>Lighting sensitivity</h2><strong>29 of 55</strong>accepted photos changed decision at 1.3 times brightness.
+<p>The optional stability check rejected every brightened photo at that setting.</p>
+<p><a href="results/light_test.md">213 training photos</a> from India and Italy. Simulated lighting only.</p></section></main>
+<footer>Experimental use only. No reliable individual hemoglobin range. Independent validation with paired laboratory measurements and ordinary cameras is still needed.</footer></html>
