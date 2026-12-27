@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import lru_cache
 
 import numpy as np
 from scipy import signal
@@ -32,8 +33,12 @@ def bandpass(x: np.ndarray, fs: float, band: tuple[float, float] = HR_BAND_HZ,
     Keeps only frequencies a heartbeat can have. `sosfiltfilt` runs the
     filter forwards and backwards, so the waveform isn't shifted in time.
     """
-    sos = signal.butter(order, band, btype="bandpass", fs=fs, output="sos")
-    return signal.sosfiltfilt(sos, x)
+    return signal.sosfiltfilt(_design(order, tuple(band), fs), x)
+
+
+@lru_cache(maxsize=16)
+def _design(order: int, band: tuple[float, float], fs: float) -> np.ndarray:
+    return signal.butter(order, band, btype="bandpass", fs=fs, output="sos")
 
 
 @dataclass
