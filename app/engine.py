@@ -25,6 +25,7 @@ from tracks.hemoglobin.model import AnemiaModel
 
 HEART_SIZE, EYE_SIZE = (640, 480), (1920, 1080)
 MORE_SEC = 30.0                          # "Keep measuring" adds this much
+NOTE_SEC = 20.0                          # how long "no other camera" stays on the screen
 IDLE_SEC = 8.0                           # no interface has asked for this long: let go of the camera
 GUIDE = (0.25, 0.2, 0.75, 0.8)           # eyelid: middle of the picture, used when nothing else is found
 
@@ -214,6 +215,8 @@ class Engine:
         self.camera = CameraLoop(recording)
         self.lock = threading.RLock()
         self.step, self.replay, self.index = "consent", False, 0
+        self.device, self.switched = "", False      # id of the camera in use; the first one until someone switches
+        self.alone_at = -NOTE_SEC            # when someone asked for another camera and there was none
         self.heart, self.eye = Heart(), Eye()
         self.polygons: dict = {}
         self.error = "" if face_model is None or face_model.exists() else "The face model is missing. Run scripts/get_model.sh once, then reopen the app."
@@ -271,8 +274,36 @@ class Engine:
             self.heart.more()
 
     def do_switch_camera(self) -> None:
-        self.index = (self.index + 1) % 4
+        if self.camera.devices is None:      # this system can't list its cameras: try the next number
+            self.index = (self.index + 1) % 4
+        else:
+            new = self._other_camera()
+            if new is None:
+                self.alone_at = time.monotonic()
+                return
+            self.device = new.id
+        self.switched, self.alone_at = True, -NOTE_SEC
+        if self.heart.phase in ("waiting", "measuring"):                # never mix two cameras in one reading
+            self.heart = Heart()
+        if self.eye.phase == "scanning" and self.eye.source == "camera":
+            self.eye = Eye()
         self.camera.want(Want())
+
+    def _this_camera(self):
+        return next((d for d in self.camera.devices or [] if d.id == self.device), None)
+
+    def _other_camera(self):
+        """The one after the camera in use, or None if there is no other."""
+        there = self.camera.devices or []
+        this = self._this_camera()
+        if this is None:
+            return next(iter(there), None)
+        return there[(there.index(this) + 1) % len(there)] if len(there) > 1 else None
+
+    def _camera_state(self) -> dict:
+        this, other = self._this_camera(), self._other_camera()
+        return dict(status=self.camera.status, fps=round(self.camera.fps), chosen=self.switched, name=this.name if this else "",
+                    other=other.name if other else "", alone=other is None and time.monotonic() - self.alone_at < NOTE_SEC)
 
     def do_retry_camera(self) -> None:
         self.camera.want(Want())
@@ -360,7 +391,7 @@ class Engine:
         self.last_seen = time.monotonic()
         with self.lock:
             self._aim_camera()
-            return dict(step=self.step, replay=self.replay, error=self.error, camera=dict(status=self.camera.status, fps=round(self.camera.fps), index=self.index),
+            return dict(step=self.step, replay=self.replay, error=self.error, camera=self._camera_state(),
                         can=dict(replay=self.recording is not None, study_photo=self.study_photo is not None, eye=self.model is not None),
                         heart=self.heart.state(), eye=self.eye.state())
 
@@ -407,7 +438,9 @@ class Engine:
         elif self.step == "heart" and self.replay:
             want = Want("recording")
         else:
-            want = Want("camera", self.index, HEART_SIZE if self.step == "heart" else EYE_SIZE)
+            if not self.device and self.camera.devices:              # by id: a phone that joins can move the numbers
+                self.device = self.camera.devices[0].id
+            want = Want("camera", self.index, HEART_SIZE if self.step == "heart" else EYE_SIZE, self.device)
         self.camera.keep_queue = self.step == "heart"
         if want != self.camera.wanted:
             self.camera.want(want)

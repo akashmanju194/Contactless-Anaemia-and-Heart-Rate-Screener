@@ -128,12 +128,14 @@ function pulsePlot(el, { windows, window: span, limit, spectrum, leading, settle
 const CHECK_WORDS = {
   face: ["seen", "not seen"], light: ["good", "needs changing"], distance: ["good", "too far"], still: ["still", "moving"],
 };
+const PHONE_TIPS = "For an iPhone: keep it near the Mac and locked, with Wi-Fi and Bluetooth on and the same Apple Account.";
+const otherCamera = (cam) => cam.other ? `Use ${cam.other}` : "Use another camera";
 function cameraTrouble(cam) {
-  if (cam.status === "unavailable") return cam.index
-    ? "There is no camera in this position. Choose “Use another camera” to try the next one."
+  if (cam.status === "unavailable") return cam.chosen
+    ? "This camera is not answering. " + PHONE_TIPS
     : "The camera did not open. In System Settings, Privacy & Security, Camera, allow Terminal, then try again. Close other apps that use the camera.";
   if (cam.status === "ended") return "The recording has ended.";
-  return cam.status === "on" ? "" : "Opening the camera";
+  return cam.status === "on" ? "" : cam.chosen && cam.name ? `Opening ${cam.name}. A phone can take a few seconds.` : "Opening the camera";
 }
 function renderHeart(s) {
   const h = s.heart, trouble = cameraTrouble(s.camera), on = s.camera.status === "on";
@@ -145,6 +147,8 @@ function renderHeart(s) {
     dd.classList.toggle("bad", v === false);
   }
   $("switch-heart").hidden = s.replay;
+  say($("switch-heart"), otherCamera(s.camera));
+  say($("switch-note"), s.camera.alone && !s.replay ? "No other camera found. " + PHONE_TIPS : "");
   const says = $("heart-says"), detail = $("heart-detail"), running = h.phase === "waiting" || h.phase === "measuring";
   let head, more = "", acts = [], number = false;
   if (s.camera.status === "unavailable" || s.camera.status === "ended") {
@@ -240,14 +244,14 @@ function renderEye(s) {
   } else if (e.phase === "scanning" && e.source === "camera") {
     if (trouble && s.camera.status !== "opening") {
       head = "I can't use the camera."; more = "Choose a photo file instead, or try again.";
-      acts = [["Try again", "retry_camera", "key"], ["Use another camera", "switch_camera"]];
+      acts = [["Try again", "retry_camera", "key"], [otherCamera(s.camera), "switch_camera"]];
     } else {
       head = trouble ? "Opening the camera." : e.hint;
       more = "The picture is taken by itself once the red inner side is sharp and clear.";
-      acts = [["Take it now", "eye_take", "key"], ["Use another camera", "switch_camera", "text"]];
+      acts = [["Take it now", "eye_take", "key"], [otherCamera(s.camera), "switch_camera", "text"]];
     }
     note = trouble;
-    aside = "A phone photo usually gives a fairer answer. Laptop cameras wash out colour, and washed-out red looks like a pale eyelid.";
+    aside = s.camera.alone ? "No other camera found. " + PHONE_TIPS : "A phone photo usually gives a fairer answer. Laptop cameras wash out colour, and washed-out red looks like a pale eyelid.";
   } else if (e.phase === "scanning") {
     head = e.message || "Choose a close photo of the inner eyelid.";
     more = "Pull the lower lid down, look up, and photograph the eye from close by in daylight without flash. Keep some eye white in view.";

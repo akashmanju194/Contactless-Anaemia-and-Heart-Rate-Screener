@@ -19,7 +19,8 @@
 | What happens | What to do |
 |---|---|
 | "Not sure yet" after 60 seconds | Follow the advice on screen, then **Keep measuring**. Nothing collected is lost |
-| Camera doesn't open | System Settings, Privacy & Security, Camera, allow Terminal. Close Zoom, FaceTime and similar apps. **Use another camera** if a phone was picked up |
+| Camera doesn't open | System Settings, Privacy & Security, Camera, allow Terminal. Close Zoom, FaceTime and similar apps. The link under the picture names the other camera and switches to it |
+| The iPhone isn't offered | Keep it near the Mac and locked, Wi-Fi and Bluetooth on, same Apple Account. It appears by itself after a few seconds |
 | The eyelid isn't found | **Take it now**, then drag a box around the red strip. Or use the phone photo |
 | No camera at all | **Finish and clear**, then "Show it on a recorded study video instead". The app labels it as a recording. Say so too |
 

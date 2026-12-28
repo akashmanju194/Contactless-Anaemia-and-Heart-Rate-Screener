@@ -15,12 +15,18 @@ from typing import Callable
 import cv2
 import numpy as np
 
+from app import devices
+
+NO_PICTURE_SEC = 15.0                # an iPhone joining over Wi-Fi can take several seconds to send its first picture
+GONE_SEC = 3.0                       # a phone may drop off the list for a moment and come back
+
 
 @dataclass(frozen=True)
 class Want:
     kind: str = "off"                    # "off" | "camera" | "recording"
     index: int = 0
     size: tuple[int, int] = (640, 480)
+    device: str = ""                     # a camera's own id; the index is only used where ids aren't known
 
 
 class CameraLoop:
@@ -34,6 +40,8 @@ class CameraLoop:
         self._stop = False
         self.status = "off"              # "off" | "opening" | "on" | "unavailable" | "ended"
         self.keep_queue = False
+        self.devices: list[devices.Device] | None = None     # every camera there is now; None: not known
+        self._looked = -1.0
 
     # ---- used by the other threads
     def want(self, want: Want) -> None:
@@ -86,9 +94,24 @@ class CameraLoop:
                 self._queue.append((t, frame))
             self._cond.notify_all()
 
+    def _look_around(self) -> None:
+        """Keep the list of cameras current. macOS only allows this on the main thread."""
+        now = time.monotonic()
+        if threading.current_thread() is threading.main_thread() and now - self._looked >= 0.5:
+            self._looked = now
+            devices.refresh()
+            self.devices = devices.cameras()
+
+    def _number(self, want: Want) -> int | None:
+        """OpenCV's number for the wanted camera. Numbers move when a phone comes or goes, ids don't."""
+        if not want.device or self.devices is None:
+            return want.index
+        return next((i for i, d in enumerate(self.devices) if d.id == want.device), None)
+
     def run(self) -> None:
         n = 0
         while not self._stop:
+            self._look_around()
             with self._cond:
                 self._cond.wait_for(lambda: self._stop or (self._want.kind != "off" and self.status == "opening"), 0.5)
                 want = self._want
@@ -106,26 +129,34 @@ class CameraLoop:
                 self._cond.notify_all()
 
     def _film(self, want: Want, n: int) -> int:
-        cap = cv2.VideoCapture(want.index)
+        self._looked = -1.0
+        self._look_around()
+        number = self._number(want)
+        if number is None:
+            self._finish(want, "unavailable")
+            return n
+        cap = cv2.VideoCapture(number)
         try:
             if not cap.isOpened():
                 self._finish(want, "unavailable")
                 return n
             cap.set(cv2.CAP_PROP_FRAME_WIDTH, want.size[0])
             cap.set(cv2.CAP_PROP_FRAME_HEIGHT, want.size[1])
-            missed = 0
+            last = time.monotonic()
             while not self._changed(want):
                 ok, frame = cap.read()
                 t = time.monotonic()
                 if not ok or frame is None:
-                    missed += 1                              # a few empty reads are normal while it wakes up
-                    if missed > 60:
+                    # a few empty reads are normal while it wakes up
+                    if t - last > (GONE_SEC if self._number(want) is None else NO_PICTURE_SEC):
                         self._finish(want, "unavailable")
                         break
+                    self._look_around()
                     time.sleep(0.05)
                     continue
-                missed, n = 0, n + 1
+                last, n = t, n + 1
                 self._publish(want, n, t, frame)
+                self._look_around()
         finally:
             cap.release()
         return n

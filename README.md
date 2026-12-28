@@ -150,6 +150,7 @@ and use the same folder layout.
 ```
 app/__main__.py                 starts the screener (python -m app)
 app/engine.py, camera.py        the session, live guidance and the camera
+app/devices.py                  which cameras are there, by name (macOS)
 app/checks.py                   eyelid picture -> answer
 app/server.py, app/ui/          local-only web server and the interface
 app/live_hr.py                  heart-rate live view + CSV logging (for oximeter checks)

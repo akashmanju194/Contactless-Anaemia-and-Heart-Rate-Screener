@@ -13,6 +13,7 @@ from unittest.mock import MagicMock, patch
 import numpy as np
 
 from app.camera import CameraLoop, Want
+from app.devices import Device
 from app.engine import Engine, Eye
 from app.server import make_server
 from tests.test_screener import dummy_model, eye_like
@@ -164,6 +165,75 @@ class Flow(unittest.TestCase):
             time.sleep(.4)
             self.assertEqual(loop.status, "unavailable")
             loop.stop()
+
+    def test_phone_that_joins_later_can_be_chosen(self):
+        """The iPhone is not there when the app starts. It must still become a choice, under its own id."""
+        mac, phone, opened = Device("M", "Mac camera"), Device("P", "Phone camera"), []
+        there = [mac]
+
+        class Numbered(PretendCamera):
+            def __init__(self, number):
+                super().__init__(number)
+                opened.append(there[number].name)
+
+        e = self.engine()
+        note = {}
+
+        def person():
+            try:
+                while e.camera.devices is None:
+                    time.sleep(.01)
+                e.act("begin", {})
+                e.camera.latest(-1, 3)
+                e.act("switch_camera", {})
+                note["alone"] = e.state()["camera"]
+                there.insert(0, phone)                       # joins, and pushes the Mac's own camera to number 1
+                time.sleep(1.2)
+                note["joined"] = e.state()["camera"]
+                e.act("switch_camera", {})
+                e.camera.latest(-1, 3)
+                note["phone"] = e.state()["camera"]
+                e.act("switch_camera", {})
+                e.camera.latest(-1, 3)
+                note["back"] = e.state()["camera"]
+            finally:
+                e.camera.stop()
+
+        with patch("cv2.VideoCapture", Numbered), patch("app.devices.refresh") as refresh, patch("app.devices.cameras", lambda: list(there)):
+            Thread(target=person, daemon=True).start()
+            e.camera.run()                                   # tests run on the main thread, like the app
+        self.assertTrue(refresh.called)
+        self.assertEqual(opened, ["Mac camera", "Phone camera", "Mac camera"])
+        self.assertTrue(note["alone"]["alone"])
+        self.assertEqual(note["alone"]["status"], "on")      # asking for nothing must not interrupt the picture
+        self.assertEqual((note["joined"]["other"], note["joined"]["alone"]), ("Phone camera", False))
+        self.assertEqual((note["phone"]["name"], note["phone"]["status"]), ("Phone camera", "on"))
+        self.assertEqual(note["back"]["name"], "Mac camera")
+
+    def test_phone_that_leaves_is_reported(self):
+        there = [Device("M", "Mac camera"), Device("P", "Phone camera")]
+
+        class Leaving(PretendCamera):
+            def read(self):
+                time.sleep(.01)
+                return (True, np.zeros((480, 640, 3), np.uint8)) if len(there) > 1 else (False, None)
+
+        loop = CameraLoop()
+
+        def person():
+            loop.want(Want("camera", device="P"))
+            loop.latest(-1, 3)
+            there.pop()
+            for _ in range(40):
+                time.sleep(.05)
+                if loop.status == "unavailable":
+                    break
+            loop.stop()
+
+        with patch("cv2.VideoCapture", Leaving), patch("app.devices.refresh"), patch("app.devices.cameras", lambda: list(there)), patch("app.camera.GONE_SEC", .3):
+            Thread(target=person, daemon=True).start()
+            loop.run()
+        self.assertEqual(loop.status, "unavailable")
 
     def test_server_locks(self):
         e = self.engine()
